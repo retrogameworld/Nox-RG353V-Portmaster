@@ -2574,14 +2574,14 @@ index 9fe66a4..7e65284 100644
      void showDrop(const DropDown& d, bool open);
      void setDropText(const DropDown& d);
 diff --git a/noxsdl/src/pad/pad_bindings.cpp b/noxsdl/src/pad/pad_bindings.cpp
-index d63fb29..b85a406 100644
+index d63fb29..e5a9acf 100644
 --- a/noxsdl/src/pad/pad_bindings.cpp
 +++ b/noxsdl/src/pad/pad_bindings.cpp
 @@ -328,6 +328,7 @@ PadConfig defaultPadConfig()
      bind("Chat", B::DpadRight, true); // (the on-screen keyboard opens with the line)
      bind("TeamChat", B::DpadLeft, true);
      bind("ToggleConsole", B::RightStick, true);
-+    bind("ScreenShot", B::RightStick); // (noxcore-arkos) R3: a screenshot (nox<n>.bmp in the game folder)
++    bind("ToggleMap", B::RightStick); // (noxcore-arkos) R3: the map too, in one press
      bind("MenuAccept", B::South);
      bind("MenuBack", B::East);
      bind("MenuBack", B::Start);

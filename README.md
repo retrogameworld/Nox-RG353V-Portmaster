@@ -19,12 +19,12 @@ is the easiest).
 The Windows handheld version (ASUS ROG Ally X) is its own project:
 [Nox-Windows-RogAllyX](https://github.com/retrogameworld/Nox-Windows-RogAllyX).
 
-## What's new in v1.0.1 (2026-12-07)
-- **The spellbook's prompt** ("L2 + Select") sits beside the book, stacked as "L2 +" over "Select", clear of the book
-  and the spell-set arrows.
-- **"Loading..."** is centred on the screen (it sat a little right of the middle and high).
-- **R3 takes a screenshot** again (`gamedata/nox1.bmp`, `nox2.bmp`...).
-- **The main menu's save list** (Solo > Load) reaches the box's right edge, as the in-game Load screen's.
+## What's new in v1.0.2 (2026-12-07)
+- **R3 opens and closes the map** in one press (L2 + Start still does too). It no longer takes a screenshot; F12 on a
+  keyboard still does.
+
+v1.0.1 put the spellbook's prompt beside the book and centred "Loading..."; all the releases are in
+[CHANGELOG.md](CHANGELOG.md).
 
 v1.0.0 was the first release: NoX Core of 2026-12-04 (`b4cbba9`) as a PortMaster port, with everything in
 [Differences from NoX Core](#differences-from-nox-core), tested on the RG353V (ArkOS 2.0, PortMaster 2024.03).
@@ -130,7 +130,7 @@ On the built-in controls; any SDL gamepad works, DualSense / DualShock included 
 | **L2 + Start** | map | |
 | **L2 + Right / Left** | chat / team chat (on-screen keyboard) | |
 | **L3** | jump | |
-| **R3** | screenshot (`gamedata/nox1.bmp`, `nox2.bmp`...) | |
+| **R3** | map (as L2 + Start) | |
 | **Select + Start** | **quit to the menu** (like other ports) | |
 | **A or B** | skip the logos, the legal screen and a chapter's picture | |
 

@@ -2,6 +2,10 @@
 
 What changed in each release of Nox for the RG353V (a PortMaster handheld fork of NoX Core). The newest is at the top.
 
+## v1.0.2 (2026-12-07)
+- **R3 opens and closes the map** in one press (L2 + Start still does too), instead of taking a screenshot. F12 on
+  a keyboard still takes one (`gamedata/nox1.bmp`, `nox2.bmp`...).
+
 ## v1.0.1 (2026-12-07)
 - **The spellbook's pad prompt** ("L2 + Select") beside the book, stacked as "L2 +" over "Select": under the book it
   covered the spell-set arrows; in one row (a pair is at least 16 pixels high, some 60 wide) it didn't fit beside it.
