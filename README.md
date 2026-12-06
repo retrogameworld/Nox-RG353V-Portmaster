@@ -4,6 +4,10 @@
 unzip it into your ports folder, add your own game files, and it shows up under **Ports**, with full controller
 support, a steady 60 FPS, a CRT effect, Bloom and a battery saver.
 
+![Nox on the RG353V](docs/screenshot-rg353v.png)
+*Nox on the RG353V: 640 x 480 at 60 FPS, with the handheld's own button prompts (screenshot from the device,
+upscaled for this page).*
+
 **This is a fork of [NoX Core](https://github.com/mordentral/NoXCore)** by **[MordenTral](https://github.com/mordentral)**
 and the NoX Core authors ([noxhub.net](https://noxhub.net/)): a modern open-source client for Nox, written from
 scratch, that plays like the original and speaks its network protocol. NoX Core is made for desktop PCs; this fork
