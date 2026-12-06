@@ -1,0 +1,3430 @@
+diff --git a/noxcore/src/client/solo_saves.cpp b/noxcore/src/client/solo_saves.cpp
+index 7b87dfa..8e1e925 100644
+--- a/noxcore/src/client/solo_saves.cpp
++++ b/noxcore/src/client/solo_saves.cpp
+@@ -208,8 +208,10 @@ std::string whenText(const std::array<std::uint16_t, 8>& t)
+                    sizeof time);
+     return std::string(date) + ", " + time + " ";
+ #else
++    // (noxcore-arkos) Compact - "12/6/26 15:30": the save menu's date column is 130 pixels wide (selchar.wnd's
++    // 511), and with the year in full and a comma the time went onto a line of its own.
+     char buf[64];
+-    std::snprintf(buf, sizeof buf, "%u/%u/%u, %u:%02u ", t[1], t[3], t[0], t[4], t[5]);
++    std::snprintf(buf, sizeof buf, "%u/%u/%02u %u:%02u ", t[1], t[3], t[0] % 100u, t[4], t[5]);
+     return buf;
+ #endif
+ }
+diff --git a/noxsdl/CMakeLists.txt b/noxsdl/CMakeLists.txt
+index 92e10e0..a621698 100644
+--- a/noxsdl/CMakeLists.txt
++++ b/noxsdl/CMakeLists.txt
+@@ -91,6 +91,8 @@ add_executable(noxsdl WIN32
+     src/game_sounds.cpp
+     src/game_session.cpp
+     src/game_windows.cpp
++    src/crt_shader.cpp
++    src/volume_osd.cpp
+     src/gpu_atlas.cpp
+     src/gpu_shader_code.cpp
+     src/gpu_shaders.cpp
+diff --git a/noxsdl/src/app.hpp b/noxsdl/src/app.hpp
+index 3edd27e..3ba5b7a 100644
+--- a/noxsdl/src/app.hpp
++++ b/noxsdl/src/app.hpp
+@@ -36,6 +36,8 @@
+ #include "console.hpp"
+ #include "controller_window.hpp"
+ #include "creature_bar.hpp"
++#include "crt_shader.hpp"
++#include "volume_osd.hpp"
+ #include "cursor.hpp"
+ #include "discon_window.hpp"
+ #include "editor/map_editor.hpp"
+@@ -234,6 +236,41 @@ struct App {
+     /// the first such draw.
+     std::unique_ptr<ModImages> modImages;
+     std::unique_ptr<GpuShaders> shaders; ///< our shaders on SDL's GPU renderer
++    /// (noxcore-arkos) Options' CRT Effect: shaders/crt.glslp beside the exe on SDL's GLES2 renderer
++    /// (crt_shader.hpp; null without it), and whether it's on.
++    std::unique_ptr<CrtShader> crt;
++    bool crtOn = false;
++    /// (noxcore-arkos) Options' Bloom on SDL's GLES2 renderer (shaders/bloom.glslp, through CrtShader); the
++    /// picture it hands the CRT Effect when both are on (frame.cpp).
++    std::unique_ptr<CrtShader> glesBloom;
++    /// (noxcore-arkos) Options' Softer Reds (shaders/colour.glslp, through CrtShader): the frame's last colour pass,
++    /// before the CRT Effect (into colourTarget then) or onto the window.
++    std::unique_ptr<CrtShader> colour;
++    bool colourOn = false;
++    SDL_Texture* colourTarget = nullptr;
++    bool glesBloomOn = false;
++    SDL_Texture* bloomTarget = nullptr;
++    /// Its back-off when the GPU can't keep up (frame.cpp): off till then, the late frames counted, the
++    /// last back-off's length and when it began (a back-off soon after another lasts twice as long).
++    std::uint64_t bloomOffUntilMs = 0, bloomBackOffMs = 0, bloomLastOffMs = 0;
++    float bloomMisses = 0;
++    bool bloomPrepared = false; ///< this frame's glow made (prepareBloom), for endFrame to add
++    /// (noxcore-arkos) The cinematics' clock stopped while a map is held back ("Loading..."): since when, and the
++    /// time held so far (main.cpp: it's taken off their clock).
++    std::uint64_t cineFrozenAtMs = 0, cineHeldMs = 0;
++    std::unique_ptr<VolumeOsd> volumeOsd; ///< (noxcore-arkos) the volume bar over the game (volume_osd.hpp)
++    bool batterySaver = false; ///< (noxcore-arkos) Options' Battery Saver: 30 FPS (frame.cpp)
++    std::uint64_t presentedNs = 0; ///< (its pacing) when the last present returned
++    int crtLevel = 0; ///< 1 subtle (the preset as written), 2 medium, 3 strong
++    /// (noxcore-arkos) The inventory drawn ahead off screen once a map's items are in (main.cpp).
++    bool inventoryWarmed = false;
++    int inventoryWarmFrames = 0;
++    /// (noxcore-arkos) Our character's look (armour, weapons, colours) made ahead a few ms a frame
++    /// whenever it changes (main.cpp): what's left to make, and the look it is for.
++    std::uint64_t lookWarmKey = 0;
++    std::vector<std::pair<nox::things::ImageRef, SpriteCache::Materials>> lookWarmQueue;
++    std::size_t lookWarmNext = 0;
++    double lookWarmMs = 0;
+     SDL_Texture* white = nullptr;        ///< the white pixel smooth effects draw on
+     std::unique_ptr<Bloom> bloom;        ///< the effects' bloom (GPU renderer; --no-bloom)
+     /// nox.weather's rain, snow, storm and wind (weather.hpp; null without the GPU renderer's
+@@ -722,6 +759,10 @@ struct App {
+     /// 33 ms) and the images made into textures, logged (performance checks).
+     bool frameStats = false;
+     std::vector<float> frameTimes;
++    /// (noxcore-arkos) --frame-stats: when this frame passed each point of the main loop (markFrame), for a
++    /// slow frame's breakdown (frame.cpp).
++    std::array<std::uint64_t, 9> frameMarks{};
++    std::vector<float> frameWork, framePresent; ///< (noxcore-arkos) --frame-stats: work before the present, the present's wait
+     std::vector<float> worldDrawTimes; ///< --frame-stats: the 2D world draw's time on this thread, ms
+     std::uint64_t frameStatsSince = 0;
+     std::uint64_t lastPresentNs = 0;
+@@ -873,6 +914,7 @@ struct App {
+         SDL_FPoint pos{}, step{}, target{};
+         std::uint32_t frames = 0; ///< client frames (30 a second) since it started
+         bool burst = false;
++        bool halfSparked = true; ///< (noxcore-arkos) this step's second trail spark thrown halfway (drawFlight)
+     };
+     std::optional<AwardFlight> flight;
+     /// The quiet ability awards (MSG_REPORT_ABILITY_AWARD without 0x80, which fill no slot) the
+@@ -983,6 +1025,16 @@ void applyMouse(App& app);
+ void handMouseTo(App& app, MouseOwner owner);
+ void setOtherUnits(App& app);
+ void preloadMap(App& app, const std::string& name);
++/// (noxcore-arkos) "Loading..." in gold in the middle of a black screen, shown at once.
++void showLoading(App& app);
++/// (noxcore-arkos) --frame-stats: this frame reached main-loop point `i` (App::frameMarks).
++inline void markFrame(App& app, std::size_t i)
++{
++    if (app.frameStats && i < app.frameMarks.size()) {
++        app.frameMarks[i] = SDL_GetTicksNS();
++    }
++}
++void drawLoading(App& app); ///< (noxcore-arkos) the same text into the frame being drawn
+ void preloadSession(App& app);
+ void applyExtras(App& app, const OptionsWindow::Extras& e);
+ void applyFonts(App& app);
+@@ -1224,6 +1276,9 @@ void runGameTests(App& app, bool inGame);
+ bool saveScreenshot(App& app);
+ void beginFrame(App& app);
+ void endFrame(App& app);
++/// (noxcore-arkos) Bloom's glow made from the world just drawn (before the HUD, windows and chapter pictures go
++/// over it); endFrame adds it. Without it this frame (no world: menus, a chapter's picture) no bloom.
++void prepareBloom(App& app);
+ void present(App& app);
+ SDL_AppResult showMovie(App& app, bool shotReady);
+ 
+diff --git a/noxsdl/src/app_settings.cpp b/noxsdl/src/app_settings.cpp
+index a9d747b..c72cd2f 100644
+--- a/noxsdl/src/app_settings.cpp
++++ b/noxsdl/src/app_settings.cpp
+@@ -12,9 +12,13 @@
+ #include "noxcore/things/object_class.hpp"
+ 
+ #include <algorithm>
++#include <vector>
++#include <array>
+ #include <cmath>
+ #include <cstdlib>
+ #include <fstream>
++#include <string>
++#include <string_view>
+ #include <utility>
+ 
+ namespace fs = std::filesystem;
+@@ -188,6 +192,12 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
+             e.serverMapVote = on;
+         } else if (name == "ExactMaths") {
+             e.exactMaths = on;
++        } else if (name == "BatterySaver") {
++            e.batterySaver = on; // (noxcore-arkos)
++        } else if (name == "SofterReds") {
++            e.softerReds = on; // (noxcore-arkos)
++        } else if (name == "CRT") {
++            e.crt = std::clamp(std::atoi(line.c_str() + eq + 1), 0, 3); // (noxcore-arkos) 0 off .. 3 strong
+         } else if (name == "UpdateCheck") {
+             e.updateCheck = on;
+         } else if (name == "RecordGames") {
+@@ -243,7 +253,7 @@ void saveExtras(const App& app, const OptionsWindow::Extras& e)
+         << "\nHDImages = " << e.hdImages << "\nOriginalFonts = " << e.originalFonts << "\nGamma = " << e.gamma << "\nMouseAccel = " << e.mouseAccel
+         << "\nMouseSpeed = " << e.mouseSpeed << "\nMouseSpeed3D = " << e.mouseSpeed3D << "\nKillFeed = " << e.killFeed << "\nDisplay = " << e.display
+         << "\nVSync = " << e.vsync << "\nServerUpdateRate = " << e.serverUpdateRate
+-        << "\nServerMapVote = " << e.serverMapVote << "\nExactMaths = " << e.exactMaths << "\nUpdateCheck = " << e.updateCheck << "\nRecordGames = " << e.recordGames << "\nPendingChanges = " << e.pendingView
++        << "\nServerMapVote = " << e.serverMapVote << "\nExactMaths = " << e.exactMaths << "\nUpdateCheck = " << e.updateCheck << "\nCRT = " << e.crt << "\nBatterySaver = " << e.batterySaver << "\nSofterReds = " << e.softerReds << "\nRecordGames = " << e.recordGames << "\nPendingChanges = " << e.pendingView
+         << "\nWeatherEffects = " << e.weather << "\nCharactersModeOnlyHost = " << e.charactersModeOnlyHost
+         << "\nCharactersModeOnlyJoin = " << e.charactersModeOnlyJoin << "\nCharactersModeOnlyLocal = " << e.charactersModeOnlyLocal << "\nCsfText = "
+         << (e.csfText == OptionsWindow::Extras::kCsfTextCp1251   ? (e.csfShift >= 0 ? "cp1251:" + std::to_string(e.csfShift) : std::string("cp1251"))
+@@ -275,7 +285,7 @@ OptionsWindow::Extras currentExtras(const App& app)
+ {
+     OptionsWindow::Extras e;
+     e.frameRate = app.showFps;
+-    e.bloom = app.bloom != nullptr;
++    e.bloom = app.bloom != nullptr || app.glesBloomOn;
+     e.perPixelLight = app.light.perPixel();
+     e.smoothEffects = fxdraw::smoothOn();
+     e.hdSpellFx = fxdraw::spellFxOn();
+@@ -299,6 +309,12 @@ OptionsWindow::Extras currentExtras(const App& app)
+     e.serverMapVote = app.serverMapVote;
+     e.exactMaths = app.exactMaths;
+     e.updateCheck = app.updateCheck;
++    e.crt = app.crtOn ? app.crtLevel : 0;
++    e.batterySaver = app.batterySaver;
++    e.softerReds = app.colourOn;
++    e.colourAvailable = app.colour != nullptr;
++    e.crtAvailable = app.crt != nullptr;
++    e.glesBloomAvailable = app.glesBloom != nullptr;
+     e.updateLocation = app.updatePackaged;
+     e.recordGames = app.recordGames;
+     e.setAccessibility(a11y::current());
+@@ -470,12 +486,125 @@ void setOtherUnits(App& app)
+ 
+ /// The map's own images queued for the HD decoders and kept till the next map (SpriteCache::beginMap):
+ /// as a map loads, and when the HD images are turned on in one.
++/// (noxcore-arkos) "Loading..." in the middle of a black screen, shown at once (the frame under way,
++/// if any, is put back after): while the images below are made, instead of a black or frozen screen.
++void showLoading(App& app)
++{
++    if (!app.renderer) {
++        return;
++    }
++    if (!app.font) {
++        // At start, before the game's fonts: the launcher's console "Loading..." is up till the logos. A
++        // frame of ours here (another look, another place) flickered against it as the screen changed hands.
++        return;
++    }
++    SDL_Texture* const previous = SDL_GetRenderTarget(app.renderer);
++    SDL_SetRenderTarget(app.renderer, nullptr);
++    SDL_SetRenderDrawColor(app.renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
++    SDL_RenderClear(app.renderer);
++    int w = 0, h = 0;
++    SDL_GetCurrentRenderOutputSize(app.renderer, &w, &h);
++    SDL_Log("loading screen: %dx%d, %s", w, h, app.font ? "the game's font" : "SDL's font");
++    drawLoading(app);
++    SDL_RenderPresent(app.renderer);
++    SDL_SetRenderTarget(app.renderer, previous);
++}
++
++/// (noxcore-arkos) "Loading..." in the middle of what's drawn to now (the window, or a frame's target).
++void drawLoading(App& app)
++{
++    int w = 0, h = 0;
++    SDL_GetCurrentRenderOutputSize(app.renderer, &w, &h);
++    if (w <= 0 || h <= 0) {
++        w = 640; // (noxcore-arkos) no output size yet: the handheld's
++        h = 480;
++    }
++    const std::string_view text = "Loading...";
++    if (app.font) {
++        const float scale = 2.0f;
++        const float tw = app.font->measureGameText(text, scale);
++        app.font->drawGameText(text, (static_cast<float>(w) - tw) / 2 / scale, (static_cast<float>(h) / 2 - 9 * scale) / scale, scale,
++                               SDL_Color{232, 200, 120, 255});
++    } else {
++        // Before the game's fonts (at start): "Loading..." in a little 5 x 8 pixel font of filled
++        // rectangles, white, 3 times the size, in the middle. (SDL's debug-text font drew nothing on
++        // the handheld's GLES2 driver: only the black showed.)
++        static constexpr std::array<std::pair<char, std::array<const char*, 8>>, 8> kGlyphs{{
++            {'L', {"10000", "10000", "10000", "10000", "10000", "10000", "11111", "00000"}},
++            {'o', {"00000", "00000", "01110", "10001", "10001", "10001", "01110", "00000"}},
++            {'a', {"00000", "00000", "01110", "00001", "01111", "10001", "01111", "00000"}},
++            {'d', {"00001", "00001", "01101", "10011", "10001", "10001", "01111", "00000"}},
++            {'i', {"00100", "00000", "01100", "00100", "00100", "00100", "01110", "00000"}},
++            {'n', {"00000", "00000", "10110", "11001", "10001", "10001", "10001", "00000"}},
++            {'g', {"00000", "00000", "01111", "10001", "10001", "01111", "00001", "01110"}},
++            {'.', {"00000", "00000", "00000", "00000", "00000", "01100", "01100", "00000"}},
++        }};
++        const float px = 3.0f, advance = 6 * px;
++        const float left = std::round((static_cast<float>(w) - advance * static_cast<float>(text.size()) + px) / 2);
++        const float top = std::round((static_cast<float>(h) - 8 * px) / 2);
++        std::vector<SDL_FRect> dots;
++        for (std::size_t c = 0; c < text.size(); ++c) {
++            const auto glyph = std::ranges::find(kGlyphs, text[c], &std::pair<char, std::array<const char*, 8>>::first);
++            if (glyph == kGlyphs.end()) {
++                continue;
++            }
++            for (int row = 0; row < 8; ++row) {
++                for (int col = 0; col < 5; ++col) {
++                    if (glyph->second[static_cast<std::size_t>(row)][col] == '1') {
++                        dots.push_back({left + static_cast<float>(c) * advance + static_cast<float>(col) * px,
++                                        top + static_cast<float>(row) * px, px, px});
++                    }
++                }
++            }
++        }
++        SDL_SetRenderDrawColor(app.renderer, 255, 255, 255, SDL_ALPHA_OPAQUE);
++        SDL_RenderFillRects(app.renderer, dots.data(), static_cast<int>(dots.size()));
++    }
++}
++
++/// (noxcore-arkos) Without a pack, images are made on demand as they're first drawn: on a handheld's
++/// CPU a new area's hundreds of them at once showed as stutter while walking. Made here instead,
++/// while the map (or the session) loads; tiles are left to the floor's own per-frame budget.
++void makeImagesAhead(App& app, const SpriteCache::MapImages& images, const char* what)
++{
++    const std::uint64_t start = SDL_GetTicksNS();
++    std::size_t made = 0;
++    for (const auto& img : images.images) {
++        // (Tinted art - items, armour, NPCs - included: its colours are made from these on first
++        // sight, cheaply; reading them from video.bag then was the inventory's first-open hitch.)
++        if (img.tile || img.index < 0 || app.sprites->cached(img.index)) {
++            continue;
++        }
++        app.sprites->get(img.index);
++        ++made;
++    }
++    SDL_Log("%s: %zu images made ahead (of %zu listed) in %.0f ms", what, made, images.images.size(),
++            static_cast<double>(SDL_GetTicksNS() - start) / 1e6);
++}
++
+ void preloadMap(App& app, const std::string& name)
+ {
+     if (app.sprites && app.sprites->usingPack() && app.view && app.art) {
+         app.sprites->beginMap(app.view->preloadList(app.map, *app.art, *app.sprites, name));
+     } else if (app.sprites) {
+         app.sprites->beginMap({}); // (no pack: only the last map's decoded pixels go)
++        app.inventoryWarmed = false; // (noxcore-arkos) drawn ahead again with this map's items
++        app.inventoryWarmFrames = 0;
++        app.lookWarmKey = 0;         // (and our character's look, the art kept or not)
++        if (app.view && app.art && !name.empty()) {
++            if (app.audio) {
++                app.audio->setPaused(true); // (noxcore-arkos) silent till the level shows (holdMap lets it go)
++            }
++            showLoading(app);
++            makeImagesAhead(app, app.view->preloadList(app.map, *app.art, *app.sprites, name), "map");
++            const std::uint64_t start = SDL_GetTicksNS();
++            const std::size_t floors = app.view->makeFloorsAhead(*app.sprites);
++            if (app.profile.playerClass == 2) { // (a conjurer's summons, made with the map)
++                makeImagesAhead(app, summonImages(*app.art, *app.sprites), "summons");
++            }
++            SDL_Log("map: %zu floor images made ahead in %.0f ms (textures %zu MB)", floors,
++                    static_cast<double>(SDL_GetTicksNS() - start) / 1e6, app.sprites->textureBytes() >> 20);
++        }
+     }
+ }
+ 
+@@ -490,6 +619,9 @@ void preloadSession(App& app)
+         SDL_Log("session images: %zu HD (%s), listed in %.1f ms", images.images.size(), counts.c_str(),
+                 static_cast<double>(SDL_GetTicksNS() - start) / 1e6);
+         app.sprites->beginSession(images);
++    } else if (app.sprites && app.art) {
++        showLoading(app);
++        makeImagesAhead(app, sessionImages(app.things, *app.art, *app.sprites, nullptr), "session");
+     }
+ }
+ 
+@@ -502,6 +634,13 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
+     app.serverMapVote = e.serverMapVote;
+     app.exactMaths = e.exactMaths;
+     app.updateCheck = e.updateCheck; // (read at start: a change counts from the next)
++    app.crtLevel = app.crt ? e.crt : 0; // (noxcore-arkos) CRT Effect: 0 off, 1-3 its strength
++    app.crtOn = app.crtLevel > 0;
++    app.batterySaver = e.batterySaver; // (noxcore-arkos) 30 FPS
++    app.colourOn = app.colour && e.softerReds; // (noxcore-arkos) Softer Reds (frame.cpp)
++    if (app.crt && app.crtOn) {
++        app.crt->setStrength(static_cast<float>(app.crtLevel));
++    }
+     app.recordGames = e.recordGames; // ((noxcpp) from the next game joined)
+     // ((noxcpp) The accessibility options, at once: read as the HUD, the text and the colours are drawn.)
+     a11y::current() = {a11y::interfacePercent(e.interfaceSize), a11y::textPercent(e.textSize), e.colourBlind, e.subtitles};
+@@ -556,6 +695,7 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
+     app.csfText = e.csfText; // (taken at start, with nox.csf: applyTextCodepage)
+     app.csfShift = e.csfShift;
+     app.language = e.language; // (taken at start: applyLanguage)
++    app.glesBloomOn = app.glesBloom && e.bloom; // (noxcore-arkos) frame.cpp draws it
+     if (!app.shaders || !app.white) {
+         return;
+     }
+diff --git a/noxsdl/src/audio.cpp b/noxsdl/src/audio.cpp
+index 83d37ab..f6922d1 100644
+--- a/noxsdl/src/audio.cpp
++++ b/noxsdl/src/audio.cpp
+@@ -259,6 +259,7 @@ void Audio::releaseCues(double gameTime)
+             engine_.play(c.id, c.volume, now());
+             break;
+         case Kind::Music:
++            SDL_Log("music: track %u (the server's), at %llu ms", c.id, static_cast<unsigned long long>(SDL_GetTicks())); // (noxcore-arkos)
+             music_.set(c.id, c.volume);
+             break;
+         case Kind::MusicPush:
+@@ -278,6 +279,23 @@ void Audio::releaseCues(double gameTime)
+ 
+ void Audio::music(int track, int volume)
+ {
++    SDL_Log("music: track %d (the menus'), at %llu ms", track, static_cast<unsigned long long>(SDL_GetTicks())); // (noxcore-arkos)
++    setPaused(false); // (noxcore-arkos) the menus are never loading
++    // (noxcore-arkos) The menus' own: nothing held is left to play over them.
++    musicHeld_ = false;
++    pendingMusic_.reset();
++    pendingTrack_.reset();
++    music_.set(track, volume);
++}
++
++void Audio::scriptMusic(int track, int volume)
++{
++    if (musicHeld_) {
++        pendingTrack_ = std::pair{track, volume};
++        pendingMusic_.reset(); // (the script's over a save's earlier ask)
++        return;
++    }
++    SDL_Log("music: track %d (the map's), at %llu ms", track, static_cast<unsigned long long>(SDL_GetTicks()));
+     music_.set(track, volume);
+ }
+ 
+@@ -286,6 +304,20 @@ void Audio::dialog(std::string name, int volume)
+     dialog_.play(std::move(name), volume);
+ }
+ 
++void Audio::setPaused(bool paused)
++{
++    if (paused == paused_ || !stream_) {
++        return;
++    }
++    paused_ = paused;
++    if (paused) {
++        SDL_PauseAudioStreamDevice(stream_);
++    } else {
++        SDL_ResumeAudioStreamDevice(stream_);
++    }
++    SDL_Log("audio: %s at %llu ms", paused ? "paused (loading)" : "resumed", static_cast<unsigned long long>(SDL_GetTicks()));
++}
++
+ void Audio::stopDialog()
+ {
+     dialog_.stop();
+diff --git a/noxsdl/src/audio.hpp b/noxsdl/src/audio.hpp
+index e2cc1f9..7f7aad7 100644
+--- a/noxsdl/src/audio.hpp
++++ b/noxsdl/src/audio.hpp
+@@ -32,6 +32,8 @@
+ #include <map>
+ #include <memory>
+ #include <mutex>
++#include <optional>
++#include <utility>
+ #include <span>
+ #include <vector>
+ #include <string>
+@@ -92,14 +94,48 @@ public:
+     int musicStackSize() const { return music_.stackSize(); }
+     nox::audio::MusicPlayer::Entry musicStackEntry(int i) const { return music_.stackEntry(i); }
+     void setMusicStackEntry(int i, const nox::audio::MusicPlayer::Entry& e) { music_.setStackEntry(i, e); }
++    /// (noxcore-arkos) A saved game's music: kept till releaseMusic (the level shown), not started as the
++    /// save is read - it played under the loading screen.
+     void restoreMusic(const nox::audio::MusicPlayer::Entry& current, int stackSize)
+     {
+-        music_.restore(current);
+-        music_.setStackSize(stackSize);
++        pendingMusic_ = PendingMusic{current, stackSize};
++        pendingTrack_.reset(); // (the save's over an earlier ask)
++    }
++    /// (noxcore-arkos) A map script's music (the solo host's Music): held like the cues while holdMusic -
++    /// a level's own track started as the screen faded in, under "Loading...".
++    void scriptMusic(int track, int volume);
++    /// (noxcore-arkos) While held, the save's and the script's music wait (the latest of each); let go,
++    /// they play. main.cpp holds it while a map loads, is held back, or a chapter's picture is up.
++    void holdMusic(bool held)
++    {
++        musicHeld_ = held;
++        if (!held) {
++            releaseMusic();
++        }
++    }
++    void releaseMusic()
++    {
++        if (pendingMusic_) {
++            SDL_Log("music: a saved game's, track %d, at %llu ms", pendingMusic_->current.track,
++                    static_cast<unsigned long long>(SDL_GetTicks())); // (noxcore-arkos)
++            music_.restore(pendingMusic_->current);
++            music_.setStackSize(pendingMusic_->stackSize);
++            pendingMusic_.reset();
++        }
++        if (pendingTrack_) {
++            SDL_Log("music: track %d (the map's, held), at %llu ms", pendingTrack_->first,
++                    static_cast<unsigned long long>(SDL_GetTicks()));
++            music_.set(pendingTrack_->first, pendingTrack_->second);
++            pendingTrack_.reset();
++        }
+     }
+     /// Speech (playDialogFile): dialog\<name>.wav; stopDialog fades it out.
+     void dialog(std::string name, int volume = 100);
+     void stopDialog();
++    /// (noxcore-arkos) Everything heard paused (the device's stream: music, voices, sounds) while "Loading..."
++    /// is up - whatever starts meanwhile is heard from its start once the level shows, not under the loading
++    /// screen. One switch instead of holding each kind of sound back.
++    void setPaused(bool paused);
+     /// Something is being said.
+     bool dialogBusy() const { return dialog_.busy(); }
+ 
+@@ -174,6 +210,13 @@ private:
+     GameSounds sounds_; ///< (the engine reads its table)
+     nox::audio::SoundEngine engine_;
+     nox::audio::MusicPlayer music_;
++    struct PendingMusic {
++        nox::audio::MusicPlayer::Entry current;
++        int stackSize = 0;
++    };
++    std::optional<PendingMusic> pendingMusic_; ///< (noxcore-arkos) restoreMusic's, till releaseMusic
++    std::optional<std::pair<int, int>> pendingTrack_; ///< (noxcore-arkos) scriptMusic's track and volume, held
++    bool musicHeld_ = false; ///< (noxcore-arkos) holdMusic
+     nox::audio::DialogPlayer dialog_;
+     Switches on_;
+     std::deque<nox::client::AudioCue> cues_;
+@@ -194,6 +237,7 @@ private:
+     std::uint32_t rate_ = 48000;
+     std::int32_t fxVolume_ = 0x4000; ///< (FXVolume: a mod UI's sounds')
+     bool log_ = false;
++    bool paused_ = false; ///< (noxcore-arkos) setPaused
+     bool holdingForMovie_ = false;
+     std::filesystem::path capturePath_;
+     std::mutex captureMutex_;
+diff --git a/noxsdl/src/cinematics.cpp b/noxsdl/src/cinematics.cpp
+index 08791b3..4250cde 100644
+--- a/noxsdl/src/cinematics.cpp
++++ b/noxsdl/src/cinematics.cpp
+@@ -16,6 +16,7 @@
+ #include "noxcore/util/bytes.hpp"
+ 
+ #include <algorithm>
++#include <functional>
+ #include <cmath>
+ #include <cstdio>
+ #include <exception>
+@@ -152,7 +153,7 @@ public:
+     void music(int track, int volume) override
+     {
+         if (c_.audio_) {
+-            c_.audio_->music(track, volume);
++            c_.audio_->scriptMusic(track, volume); // (noxcore-arkos) held while the level loads
+         }
+     }
+     void playVoice(std::string_view file, int volume) override
+@@ -1446,6 +1447,21 @@ void Cinematics::openLoadMenu()
+         // (noxcpp: a mod's campaign named between the heading and the lists: campaign_line.hpp.)
+         nox::gui::WindowDef def = nox::gui::loadWindowFile(gameDir_ / "window" / "selchar.wnd");
+         addCampaignLine(def, campaignTitle_, 108, 92, 400, 14);
++        // (noxcore-arkos) The lists out over the hidden arrows' strip (504 / 505 at x 512, 20 wide): the
++        // black box runs on there, and the selected line's bar and the controller's focus frame stopped
++        // 24 pixels short of its right edge.
++        {
++            constexpr int kWider = 24;
++            const std::function<void(nox::gui::WindowDef&)> widen = [&](nox::gui::WindowDef& d) {
++                if (d.id == kLists || d.id == kInfo) {
++                    d.width += kWider;
++                }
++                for (auto& c : d.children) {
++                    widen(c);
++                }
++            };
++            widen(def);
++        }
+         loadMenu_ = gui_.load(def, [this](gui::Window&, int message, gui::Window& from) {
+             if (message == gui::PadScrolled) {
+                 // (noxcpp) The game controller scrolled the lists' line into view: the three together.
+@@ -1456,6 +1472,10 @@ void Cinematics::openLoadMenu()
+                 }
+                 return true;
+             }
++            if (message == gui::Hover) {
++                res_.sound(0x398); // (noxcore-arkos) ShellSelect as the focus moves, as the title screens'
++                return false;
++            }
+             return message == gui::Clicked && onLoadMenu(from);
+         });
+         if (!loadMenu_) {
+diff --git a/noxsdl/src/cinematics.hpp b/noxsdl/src/cinematics.hpp
+index 4971fca..57f9368 100644
+--- a/noxsdl/src/cinematics.hpp
++++ b/noxsdl/src/cinematics.hpp
+@@ -200,6 +200,8 @@ public:
+     bool briefingShown() const { return briefed_; }
+     /// A briefing or the load menu is up (it takes the input).
+     bool screenUp() const;
++    /// (noxcore-arkos) Only a briefing's picture up (no load menu or dialog over it): any button skips it.
++    bool scrollOnly() const { return brief_.shown && loadMenu_ == nullptr && dialog_ == nullptr; }
+     /// Whether the game refuses `control` now (the widescreen's, a fade's Escape). (noxcpp: Escape
+     /// not refused for the map's black once it's stuck: screen_watch.hpp's BlackWatch, VD-67.)
+     bool refuses(std::string_view control) const;
+diff --git a/noxsdl/src/crt_shader.cpp b/noxsdl/src/crt_shader.cpp
+new file mode 100644
+index 0000000..d78fd54
+--- /dev/null
++++ b/noxsdl/src/crt_shader.cpp
+@@ -0,0 +1,626 @@
++// (noxcore-arkos) CrtShader (crt_shader.hpp): a RetroArch GLSL preset on SDL's OpenGL ES 2 renderer.
++#include "crt_shader.hpp"
++
++#include <SDL3/SDL_opengles2.h>
++
++#include <algorithm>
++#include <array>
++#include <cctype>
++#include <cmath>
++#include <cstdlib>
++#include <fstream>
++#include <map>
++#include <optional>
++#include <sstream>
++#include <string_view>
++#include <utility>
++#include <vector>
++
++namespace fs = std::filesystem;
++
++namespace noxsdl {
++
++namespace {
++
++// The GL ES 2 entry points used, from SDL_GL_GetProcAddress (SDL loaded the library for its renderer).
++#define NOX_CRT_GL(X)                                                                                                   \
++    X(void, ActiveTexture, (GLenum))                                                                                    \
++    X(void, AttachShader, (GLuint, GLuint))                                                                             \
++    X(void, BindAttribLocation, (GLuint, GLuint, const GLchar*))                                                        \
++    X(void, BindBuffer, (GLenum, GLuint))                                                                               \
++    X(void, BindFramebuffer, (GLenum, GLuint))                                                                          \
++    X(void, BindTexture, (GLenum, GLuint))                                                                              \
++    X(void, BufferData, (GLenum, GLsizeiptr, const void*, GLenum))                                                      \
++    X(GLenum, CheckFramebufferStatus, (GLenum))                                                                         \
++    X(void, Clear, (GLbitfield))                                                                                        \
++    X(void, ClearColor, (GLfloat, GLfloat, GLfloat, GLfloat))                                                           \
++    X(void, CompileShader, (GLuint))                                                                                    \
++    X(GLuint, CreateProgram, (void))                                                                                    \
++    X(GLuint, CreateShader, (GLenum))                                                                                   \
++    X(void, DeleteBuffers, (GLsizei, const GLuint*))                                                                    \
++    X(void, DeleteFramebuffers, (GLsizei, const GLuint*))                                                               \
++    X(void, DeleteProgram, (GLuint))                                                                                    \
++    X(void, DeleteShader, (GLuint))                                                                                     \
++    X(void, DeleteTextures, (GLsizei, const GLuint*))                                                                   \
++    X(void, Disable, (GLenum))                                                                                          \
++    X(void, DisableVertexAttribArray, (GLuint))                                                                         \
++    X(void, DrawArrays, (GLenum, GLint, GLsizei))                                                                       \
++    X(void, Enable, (GLenum))                                                                                           \
++    X(void, EnableVertexAttribArray, (GLuint))                                                                          \
++    X(void, FramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint))                                              \
++    X(void, GenBuffers, (GLsizei, GLuint*))                                                                             \
++    X(void, GenFramebuffers, (GLsizei, GLuint*))                                                                        \
++    X(void, GenTextures, (GLsizei, GLuint*))                                                                            \
++    X(void, GetActiveUniform, (GLuint, GLuint, GLsizei, GLsizei*, GLint*, GLenum*, GLchar*))                            \
++    X(void, GetIntegerv, (GLenum, GLint*))                                                                              \
++    X(void, GetProgramInfoLog, (GLuint, GLsizei, GLsizei*, GLchar*))                                                    \
++    X(void, GetProgramiv, (GLuint, GLenum, GLint*))                                                                     \
++    X(void, GetShaderInfoLog, (GLuint, GLsizei, GLsizei*, GLchar*))                                                     \
++    X(void, GetShaderiv, (GLuint, GLenum, GLint*))                                                                      \
++    X(void, GetTexParameteriv, (GLenum, GLenum, GLint*))                                                                \
++    X(GLint, GetUniformLocation, (GLuint, const GLchar*))                                                               \
++    X(void, GetVertexAttribiv, (GLuint, GLenum, GLint*))                                                                \
++    X(GLboolean, IsEnabled, (GLenum))                                                                                   \
++    X(void, LinkProgram, (GLuint))                                                                                      \
++    X(void, ShaderSource, (GLuint, GLsizei, const GLchar* const*, const GLint*))                                        \
++    X(void, TexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*))                   \
++    X(void, TexParameteri, (GLenum, GLenum, GLint))                                                                     \
++    X(void, Uniform1f, (GLint, GLfloat))                                                                                \
++    X(void, Uniform1i, (GLint, GLint))                                                                                  \
++    X(void, Uniform2f, (GLint, GLfloat, GLfloat))                                                                       \
++    X(void, UniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat*))                                              \
++    X(void, UseProgram, (GLuint))                                                                                       \
++    X(void, VertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void*))                              \
++    X(void, Viewport, (GLint, GLint, GLsizei, GLsizei))
++
++struct Gl {
++#define NOX_CRT_DECLARE(ret, name, args) ret(GL_APIENTRY* name) args = nullptr;
++    NOX_CRT_GL(NOX_CRT_DECLARE)
++#undef NOX_CRT_DECLARE
++
++    bool load()
++    {
++        bool ok = true;
++#define NOX_CRT_LOAD(ret, name, args)                                                                                   \
++    name = reinterpret_cast<ret(GL_APIENTRY*) args>(SDL_GL_GetProcAddress("gl" #name));                                 \
++    if (!name) {                                                                                                        \
++        SDL_Log("crt: gl" #name " not found");                                                                          \
++        ok = false;                                                                                                     \
++    }
++        NOX_CRT_GL(NOX_CRT_LOAD)
++#undef NOX_CRT_LOAD
++        return ok;
++    }
++};
++
++// Attribute slots (bound before linking).
++constexpr GLuint kVertexCoord = 0, kColor = 1, kTexCoord = 2;
++constexpr int kSavedAttribs = 4;
++
++std::string trim(std::string_view s)
++{
++    std::size_t a = 0, b = s.size();
++    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) {
++        ++a;
++    }
++    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) {
++        --b;
++    }
++    return std::string(s.substr(a, b - a));
++}
++
++std::optional<std::string> readFile(const fs::path& path)
++{
++    std::ifstream in(path, std::ios::binary);
++    if (!in) {
++        return std::nullopt;
++    }
++    std::ostringstream ss;
++    ss << in.rdbuf();
++    return ss.str();
++}
++
++/// A .glslp's `key = "value"` lines (comments after #, quotes dropped).
++std::map<std::string, std::string> readPreset(const std::string& text)
++{
++    std::map<std::string, std::string> kv;
++    std::istringstream in(text);
++    std::string line;
++    while (std::getline(in, line)) {
++        if (const auto hash = line.find('#'); hash != std::string::npos) {
++            line.erase(hash);
++        }
++        const auto eq = line.find('=');
++        if (eq == std::string::npos) {
++            continue;
++        }
++        std::string key = trim(std::string_view(line).substr(0, eq));
++        std::string value = trim(std::string_view(line).substr(eq + 1));
++        if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
++            value = value.substr(1, value.size() - 2);
++        }
++        if (!key.empty()) {
++            kv[key] = value;
++        }
++    }
++    return kv;
++}
++
++enum class ScaleType { Source, Viewport, Absolute };
++
++struct Uniform {
++    GLint location = -1;
++    GLenum type = 0;
++};
++
++struct Pass {
++    fs::path file;
++    bool linear = false;
++    ScaleType typeX = ScaleType::Source, typeY = ScaleType::Source;
++    float scaleX = 1, scaleY = 1;
++    GLuint program = 0;
++    std::map<std::string, Uniform> uniforms;
++    std::vector<std::pair<std::string, float>> parameters; // the shader's #pragma parameter names and values
++    GLuint fbo = 0, texture = 0;
++    int width = 0, height = 0;
++};
++
++} // namespace
++
++struct CrtShader::Impl {
++    Gl gl;
++    std::string name;
++    std::vector<Pass> passes;
++    GLuint vbo = 0;
++    unsigned frameCount = 0;
++    bool drawLogged = false;
++    float strength = 1.0f;
++    bool failLogged = false;
++    int refreshEvery = 1; ///< (setRefreshEvery)
++
++    ~Impl()
++    {
++        // (The renderer's context is still there: the App lets this go before the renderer.)
++        for (auto& p : passes) {
++            if (p.fbo) {
++                gl.DeleteFramebuffers(1, &p.fbo);
++            }
++            if (p.texture) {
++                gl.DeleteTextures(1, &p.texture);
++            }
++            if (p.program) {
++                gl.DeleteProgram(p.program);
++            }
++        }
++        if (vbo) {
++            gl.DeleteBuffers(1, &vbo);
++        }
++    }
++
++    GLuint compile(GLenum type, const std::string& source, const fs::path& file)
++    {
++        const GLuint s = gl.CreateShader(type);
++        const GLchar* text = source.c_str();
++        gl.ShaderSource(s, 1, &text, nullptr);
++        gl.CompileShader(s);
++        GLint ok = 0;
++        gl.GetShaderiv(s, GL_COMPILE_STATUS, &ok);
++        if (!ok) {
++            std::array<GLchar, 2048> log{};
++            gl.GetShaderInfoLog(s, static_cast<GLsizei>(log.size()), nullptr, log.data());
++            SDL_Log("crt: %s's %s shader: %s", file.filename().string().c_str(), type == GL_VERTEX_SHADER ? "vertex" : "fragment",
++                    log.data());
++            gl.DeleteShader(s);
++            return 0;
++        }
++        return s;
++    }
++
++    bool build(Pass& p, const std::map<std::string, std::string>& overrides)
++    {
++        const auto text = readFile(p.file);
++        if (!text) {
++            SDL_Log("crt: can't read %s", p.file.string().c_str());
++            return false;
++        }
++        // #version lines out (GLSL ES 1.00's is put first), #pragma parameter lines read and blanked.
++        std::string body;
++        std::istringstream in(*text);
++        std::string line;
++        while (std::getline(in, line)) {
++            const std::string t = trim(line);
++            if (t.starts_with("#version")) {
++                body += '\n';
++                continue;
++            }
++            if (t.starts_with("#pragma") && t.find("parameter") != std::string::npos) {
++                std::istringstream ps(t);
++                std::string pragma, parameter, name;
++                ps >> pragma >> parameter >> name;
++                const auto q1 = t.find('"');
++                const auto q2 = q1 == std::string::npos ? q1 : t.find('"', q1 + 1);
++                if (!name.empty() && q2 != std::string::npos) {
++                    std::istringstream rest(t.substr(q2 + 1));
++                    float value = 0;
++                    rest >> value;
++                    if (const auto o = overrides.find(name); o != overrides.end()) {
++                        value = std::strtof(o->second.c_str(), nullptr);
++                    }
++                    p.parameters.emplace_back(name, value);
++                }
++                body += '\n';
++                continue;
++            }
++            body += line;
++            body += '\n';
++        }
++        const std::string head = "#version 100\n#define PARAMETER_UNIFORM\n";
++        const GLuint vs = compile(GL_VERTEX_SHADER, head + "#define VERTEX\n" + body, p.file);
++        const GLuint fs = compile(GL_FRAGMENT_SHADER,
++                                  head + "#define FRAGMENT\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\n"
++                                         "precision mediump float;\n#endif\n" + body,
++                                  p.file);
++        if (!vs || !fs) {
++            if (vs) {
++                gl.DeleteShader(vs);
++            }
++            if (fs) {
++                gl.DeleteShader(fs);
++            }
++            return false;
++        }
++        p.program = gl.CreateProgram();
++        gl.AttachShader(p.program, vs);
++        gl.AttachShader(p.program, fs);
++        gl.BindAttribLocation(p.program, kVertexCoord, "VertexCoord");
++        gl.BindAttribLocation(p.program, kColor, "COLOR");
++        gl.BindAttribLocation(p.program, kTexCoord, "TexCoord");
++        gl.LinkProgram(p.program);
++        gl.DeleteShader(vs);
++        gl.DeleteShader(fs);
++        GLint ok = 0;
++        gl.GetProgramiv(p.program, GL_LINK_STATUS, &ok);
++        if (!ok) {
++            std::array<GLchar, 2048> log{};
++            gl.GetProgramInfoLog(p.program, static_cast<GLsizei>(log.size()), nullptr, log.data());
++            SDL_Log("crt: %s doesn't link: %s", p.file.filename().string().c_str(), log.data());
++            return false;
++        }
++        GLint count = 0;
++        gl.GetProgramiv(p.program, GL_ACTIVE_UNIFORMS, &count);
++        for (GLint i = 0; i < count; ++i) {
++            std::array<GLchar, 256> name{};
++            GLsizei length = 0;
++            GLint size = 0;
++            GLenum type = 0;
++            gl.GetActiveUniform(p.program, static_cast<GLuint>(i), static_cast<GLsizei>(name.size()), &length, &size, &type, name.data());
++            std::string n(name.data(), static_cast<std::size_t>(length));
++            if (const auto bracket = n.find('['); bracket != std::string::npos) {
++                n.erase(bracket);
++            }
++            p.uniforms[n] = {gl.GetUniformLocation(p.program, n.c_str()), type};
++        }
++        return true;
++    }
++
++    void set(const Pass& p, const std::string& name, float x, float y = 0)
++    {
++        const auto it = p.uniforms.find(name);
++        if (it == p.uniforms.end() || it->second.location < 0) {
++            return;
++        }
++        switch (it->second.type) {
++        case GL_FLOAT: gl.Uniform1f(it->second.location, x); break;
++        case GL_FLOAT_VEC2: gl.Uniform2f(it->second.location, x, y); break;
++        case GL_INT:
++        case GL_BOOL:
++        case GL_SAMPLER_2D: gl.Uniform1i(it->second.location, static_cast<GLint>(x)); break;
++        default: break;
++        }
++    }
++
++    bool target(Pass& p, int w, int h)
++    {
++        if (p.fbo && p.width == w && p.height == h) {
++            return true;
++        }
++        if (!p.texture) {
++            gl.GenTextures(1, &p.texture);
++        }
++        gl.BindTexture(GL_TEXTURE_2D, p.texture);
++        gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++        if (!p.fbo) {
++            gl.GenFramebuffers(1, &p.fbo);
++        }
++        gl.BindFramebuffer(GL_FRAMEBUFFER, p.fbo);
++        gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, p.texture, 0);
++        if (gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
++            SDL_Log("crt: a %dx%d pass target isn't complete", w, h);
++            return false;
++        }
++        p.width = w;
++        p.height = h;
++        return true;
++    }
++};
++
++std::unique_ptr<CrtShader> CrtShader::load(SDL_Renderer* renderer, const fs::path& preset)
++{
++    const char* rendererName = renderer ? SDL_GetRendererName(renderer) : nullptr;
++    if (!rendererName || std::string_view(rendererName) != "opengles2") {
++        return nullptr;
++    }
++    auto impl = std::make_unique<Impl>();
++    impl->name = preset.filename().string();
++    if (!impl->gl.load()) {
++        return nullptr;
++    }
++    std::map<std::string, std::string> kv;
++    std::string ext = preset.extension().string();
++    std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
++    if (ext == ".glslp") {
++        const auto text = readFile(preset);
++        if (!text) {
++            SDL_Log("crt: can't read %s", preset.string().c_str());
++            return nullptr;
++        }
++        kv = readPreset(*text);
++        const int count = std::atoi(kv["shaders"].c_str());
++        if (count <= 0 || count > 16) {
++            SDL_Log("crt: %s: no passes", impl->name.c_str());
++            return nullptr;
++        }
++        const auto scaleType = [](const std::string& s, ScaleType otherwise) {
++            return s == "viewport" ? ScaleType::Viewport : s == "absolute" ? ScaleType::Absolute : s == "source" ? ScaleType::Source : otherwise;
++        };
++        for (int i = 0; i < count; ++i) {
++            const std::string n = std::to_string(i);
++            Pass p;
++            p.file = preset.parent_path() / kv["shader" + n];
++            p.linear = kv["filter_linear" + n] == "true";
++            const bool last = i == count - 1;
++            const bool typed = kv.contains("scale_type" + n) || kv.contains("scale_type_x" + n) || kv.contains("scale_type_y" + n);
++            // Unset: the last pass fills the viewport, the others keep their input's size.
++            const ScaleType byDefault = !typed && last ? ScaleType::Viewport : ScaleType::Source;
++            const ScaleType both = scaleType(kv["scale_type" + n], byDefault);
++            p.typeX = scaleType(kv["scale_type_x" + n], both);
++            p.typeY = scaleType(kv["scale_type_y" + n], both);
++            const auto num = [&](const std::string& key, float otherwise) {
++                const auto it = kv.find(key);
++                return it == kv.end() || it->second.empty() ? otherwise : std::strtof(it->second.c_str(), nullptr);
++            };
++            const float s = num("scale" + n, 1.0f);
++            p.scaleX = num("scale_x" + n, s);
++            p.scaleY = num("scale_y" + n, s);
++            impl->passes.push_back(std::move(p));
++        }
++    } else {
++        Pass p;
++        p.file = preset;
++        p.typeX = p.typeY = ScaleType::Viewport;
++        impl->passes.push_back(std::move(p));
++    }
++    for (auto& p : impl->passes) {
++        if (!impl->build(p, kv)) {
++            return nullptr;
++        }
++    }
++    impl->gl.GenBuffers(1, &impl->vbo);
++    SDL_Log("crt: %s loaded, %zu passes", impl->name.c_str(), impl->passes.size());
++    return std::unique_ptr<CrtShader>(new CrtShader(std::move(impl)));
++}
++
++CrtShader::CrtShader(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
++CrtShader::~CrtShader() = default;
++
++const std::string& CrtShader::name() const
++{
++    return impl_->name;
++}
++
++void CrtShader::setStrength(float s)
++{
++    impl_->strength = std::max(0.0f, s);
++}
++
++void CrtShader::setRefreshEvery(int frames)
++{
++    impl_->refreshEvery = std::max(1, frames);
++}
++
++bool CrtShader::draw(SDL_Texture* source, const SDL_Rect& viewport, [[maybe_unused]] int outputW, int outputH, bool toTexture,
++                     Passes which)
++{
++    Impl& d = *impl_;
++    Gl& gl = d.gl;
++    const auto sourceTexture = static_cast<GLuint>(
++        SDL_GetNumberProperty(SDL_GetTextureProperties(source), SDL_PROP_TEXTURE_OPENGLES2_TEXTURE_NUMBER, 0));
++    float sw = 0, sh = 0;
++    if (!sourceTexture || !SDL_GetTextureSize(source, &sw, &sh) || viewport.w <= 0 || viewport.h <= 0) {
++        if (!std::exchange(d.failLogged, true)) {
++            SDL_Log("crt: not drawn (texture %u, %.0fx%.0f, viewport %dx%d)", sourceTexture, sw, sh, viewport.w, viewport.h);
++        }
++        return false;
++    }
++
++    // What SDL's renderer keeps (SDL_render_gles2.c caches it): saved, put back at the end.
++    GLint program = 0, framebuffer = 0, arrayBuffer = 0, activeTexture = 0, texture0 = 0, texture1 = 0;
++    std::array<GLint, 4> savedViewport{};
++    gl.GetIntegerv(GL_CURRENT_PROGRAM, &program);
++    gl.GetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
++    gl.GetIntegerv(GL_ARRAY_BUFFER_BINDING, &arrayBuffer);
++    gl.GetIntegerv(GL_ACTIVE_TEXTURE, &activeTexture);
++    gl.GetIntegerv(GL_VIEWPORT, savedViewport.data());
++    gl.ActiveTexture(GL_TEXTURE1);
++    gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &texture1);
++    gl.ActiveTexture(GL_TEXTURE0);
++    gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &texture0);
++    const GLboolean blend = gl.IsEnabled(GL_BLEND), scissor = gl.IsEnabled(GL_SCISSOR_TEST);
++    std::array<GLint, kSavedAttribs> attribs{};
++    for (int i = 0; i < kSavedAttribs; ++i) {
++        gl.GetVertexAttribiv(static_cast<GLuint>(i), GL_VERTEX_ATTRIB_ARRAY_ENABLED, &attribs[static_cast<std::size_t>(i)]);
++    }
++    // The source's filtering and wrapping (SDL's per-texture cache).
++    std::array<GLint, 4> sourceParams{};
++    gl.BindTexture(GL_TEXTURE_2D, sourceTexture);
++    gl.GetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &sourceParams[0]);
++    gl.GetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &sourceParams[1]);
++    gl.GetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &sourceParams[2]);
++    gl.GetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, &sourceParams[3]);
++
++    gl.Disable(GL_BLEND);
++    gl.Disable(GL_SCISSOR_TEST);
++    gl.BindBuffer(GL_ARRAY_BUFFER, d.vbo);
++    for (int i = 0; i < kSavedAttribs; ++i) {
++        gl.DisableVertexAttribArray(static_cast<GLuint>(i));
++    }
++    gl.EnableVertexAttribArray(kVertexCoord);
++    gl.EnableVertexAttribArray(kColor);
++    gl.EnableVertexAttribArray(kTexCoord);
++
++    // 0..1 to clip space.
++    static constexpr std::array<GLfloat, 16> kMvp{2, 0, 0, 0, 0, 2, 0, 0, 0, 0, -1, 0, -1, -1, 0, 1};
++
++    bool ok = true;
++    GLuint input = sourceTexture;
++    float inW = sw, inH = sh;
++    bool inputIsSource = true; // SDL's targets hold the picture's top row first: v 0 is its top
++    const bool refresh = d.refreshEvery <= 1 || d.frameCount % static_cast<unsigned>(d.refreshEvery) == 0;
++    for (std::size_t i = 0; i < d.passes.size() && ok; ++i) {
++        Pass& p = d.passes[i];
++        const bool last = i + 1 == d.passes.size();
++        const auto size = [&](ScaleType t, float scale, float in, int view) {
++            const float v = t == ScaleType::Viewport ? static_cast<float>(view) * scale : t == ScaleType::Absolute ? scale : in * scale;
++            return std::max(1, static_cast<int>(std::lround(v)));
++        };
++        const int w = last ? viewport.w : size(p.typeX, p.scaleX, inW, viewport.w);
++        const int h = last ? viewport.h : size(p.typeY, p.scaleY, inH, viewport.h);
++        if (last && which == Passes::Early) {
++            break; // (Early: the last pass comes with Passes::Last)
++        }
++        if (!last && (which == Passes::Last || (!refresh && p.width == w && p.height == h))) {
++            // (setRefreshEvery, Passes::Last) Not this draw: what it made last time is the next pass's input.
++            if (!p.fbo) {
++                ok = false; // (nothing made yet)
++                break;
++            }
++            input = p.texture;
++            inW = static_cast<float>(p.width);
++            inH = static_cast<float>(p.height);
++            inputIsSource = false;
++            continue;
++        }
++        if (last) {
++            gl.BindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(framebuffer));
++            gl.Viewport(viewport.x, outputH - viewport.y - viewport.h, viewport.w, viewport.h);
++        } else {
++            if (!d.target(p, w, h)) {
++                ok = false;
++                break;
++            }
++            gl.BindFramebuffer(GL_FRAMEBUFFER, p.fbo);
++            gl.Viewport(0, 0, w, h);
++            gl.ClearColor(0, 0, 0, 1);
++            gl.Clear(GL_COLOR_BUFFER_BIT);
++        }
++        gl.UseProgram(p.program);
++        gl.ActiveTexture(GL_TEXTURE0);
++        gl.BindTexture(GL_TEXTURE_2D, input);
++        const GLint filter = p.linear ? GL_LINEAR : GL_NEAREST;
++        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
++        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
++        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        if (p.uniforms.contains("OrigTexture")) {
++            gl.ActiveTexture(GL_TEXTURE1);
++            gl.BindTexture(GL_TEXTURE_2D, sourceTexture);
++            gl.ActiveTexture(GL_TEXTURE0);
++        }
++        if (const auto it = p.uniforms.find("MVPMatrix"); it != p.uniforms.end()) {
++            gl.UniformMatrix4fv(it->second.location, 1, GL_FALSE, kMvp.data());
++        }
++        d.set(p, "Texture", 0);
++        d.set(p, "OrigTexture", 1);
++        d.set(p, "InputSize", inW, inH);
++        d.set(p, "TextureSize", inW, inH);
++        d.set(p, "OutputSize", static_cast<float>(w), static_cast<float>(h));
++        d.set(p, "OrigInputSize", sw, sh);
++        d.set(p, "OrigTextureSize", sw, sh);
++        d.set(p, "FrameCount", static_cast<float>(d.frameCount));
++        d.set(p, "FrameDirection", 1);
++        for (const auto& [name, value] : p.parameters) {
++            float v = value;
++            if (name == "SCANLINES" || name == "MASK_DARK" || name == "HIGHSCANAMOUNT1" || name == "HIGHSCANAMOUNT2") {
++                v = std::min(1.0f, value * d.strength);
++            } else if (name == "BRIGHTNESS") {
++                v = 1.0f + (value - 1.0f) * d.strength;
++            }
++            d.set(p, name, v);
++        }
++        // A strip of 4: VertexCoord (x y 0 1), COLOR (1 1 1 1), TexCoord (u v 0 0); y 1 the top.
++        float top = inputIsSource ? 0.0f : 1.0f, bottom = 1.0f - top;
++        if (last && toTexture) {
++            std::swap(top, bottom); // (into an SDL texture: its top row first)
++        }
++        const std::array<GLfloat, 48> v{
++            0, 0, 0, 1, 1, 1, 1, 1, 0, bottom, 0, 0, //
++            1, 0, 0, 1, 1, 1, 1, 1, 1, bottom, 0, 0, //
++            0, 1, 0, 1, 1, 1, 1, 1, 0, top, 0, 0,    //
++            1, 1, 0, 1, 1, 1, 1, 1, 1, top, 0, 0,
++        };
++        gl.BufferData(GL_ARRAY_BUFFER, sizeof(v), v.data(), GL_STREAM_DRAW);
++        constexpr GLsizei stride = 12 * sizeof(GLfloat);
++        gl.VertexAttribPointer(kVertexCoord, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(0));
++        gl.VertexAttribPointer(kColor, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(4 * sizeof(GLfloat)));
++        gl.VertexAttribPointer(kTexCoord, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(8 * sizeof(GLfloat)));
++        gl.DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++        input = p.texture;
++        inW = static_cast<float>(w);
++        inH = static_cast<float>(h);
++        inputIsSource = false;
++    }
++    if (which != Passes::Last) {
++        ++d.frameCount;
++    }
++    if (!std::exchange(d.drawLogged, true)) {
++        SDL_Log("crt: drawing %.0fx%.0f through %zu passes into %dx%d at %d,%d (%s)", sw, sh, d.passes.size(), viewport.w,
++                viewport.h, viewport.x, viewport.y, ok ? "ok" : "a pass failed");
++    }
++
++    // Everything back as SDL left it.
++    gl.ActiveTexture(GL_TEXTURE0);
++    gl.BindTexture(GL_TEXTURE_2D, sourceTexture);
++    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, sourceParams[0]);
++    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, sourceParams[1]);
++    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, sourceParams[2]);
++    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, sourceParams[3]);
++    for (int i = 0; i < kSavedAttribs; ++i) {
++        if (attribs[static_cast<std::size_t>(i)]) {
++            gl.EnableVertexAttribArray(static_cast<GLuint>(i));
++        } else {
++            gl.DisableVertexAttribArray(static_cast<GLuint>(i));
++        }
++    }
++    gl.ActiveTexture(GL_TEXTURE1);
++    gl.BindTexture(GL_TEXTURE_2D, static_cast<GLuint>(texture1));
++    gl.ActiveTexture(GL_TEXTURE0);
++    gl.BindTexture(GL_TEXTURE_2D, static_cast<GLuint>(texture0));
++    gl.ActiveTexture(static_cast<GLenum>(activeTexture));
++    gl.UseProgram(static_cast<GLuint>(program));
++    gl.BindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(arrayBuffer));
++    gl.BindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(framebuffer));
++    gl.Viewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3]);
++    if (blend) {
++        gl.Enable(GL_BLEND);
++    }
++    if (scissor) {
++        gl.Enable(GL_SCISSOR_TEST);
++    }
++    return ok;
++}
++
++} // namespace noxsdl
+diff --git a/noxsdl/src/crt_shader.hpp b/noxsdl/src/crt_shader.hpp
+new file mode 100644
+index 0000000..18ab377
+--- /dev/null
++++ b/noxsdl/src/crt_shader.hpp
+@@ -0,0 +1,57 @@
++// (noxcore-arkos) CrtShader: the frame through a RetroArch GLSL shader preset (.glslp, or one .glsl) on
++// SDL's OpenGL ES 2 renderer - Options' CRT Effect. The GPU renderer (Vulkan, Direct3D) has its own
++// shaders and doesn't use this.
++//
++// RetroArch's legacy GLSL format: one file per pass with VERTEX / FRAGMENT sections, attributes
++// VertexCoord / TexCoord, uniforms MVPMatrix, Texture, InputSize, TextureSize, OutputSize,
++// FrameCount, FrameDirection, OrigTexture / OrigInputSize / OrigTextureSize, and #pragma parameter
++// floats. A preset's passes with scale_type (source, viewport, absolute), scale(_x/_y) and
++// filter_linear; its parameter values override the shaders' defaults.
++#pragma once
++
++#include <SDL3/SDL.h>
++
++#include <filesystem>
++#include <memory>
++#include <string>
++
++namespace noxsdl {
++
++class CrtShader {
++public:
++    /// The preset (.glslp) or a single shader (.glsl) loaded and compiled on `renderer`'s context;
++    /// nullptr (logged) when it isn't SDL's opengles2 renderer or anything fails.
++    static std::unique_ptr<CrtShader> load(SDL_Renderer* renderer, const std::filesystem::path& preset);
++    ~CrtShader();
++    CrtShader(const CrtShader&) = delete;
++    CrtShader& operator=(const CrtShader&) = delete;
++
++    /// Draws `source` (a render-target texture of SDL's) through the passes onto the window's
++    /// framebuffer at `viewport` (pixels from the top left, of an output `outputW` x `outputH`).
++    /// Call with the renderer's target the window and its queue flushed; every GL state SDL keeps
++    /// is put back. False when it couldn't (the caller then draws the frame plainly).
++    /// `toTexture`: the renderer's target is one of SDL's textures (another effect reads it next), whose
++    /// rows go top first - the picture is drawn the other way up from the window's.
++    /// `which`: All the passes; Early, all but the last (into their own targets: nothing drawn on the
++    /// renderer's target); Last, the last alone over what Early made (false if it hasn't). Bloom makes its
++    /// glow from the world before the HUD and windows go over it (Early), and adds it at the frame's end (Last).
++    enum class Passes { All, Early, Last };
++    bool draw(SDL_Texture* source, const SDL_Rect& viewport, int outputW, int outputH, bool toTexture = false,
++              Passes which = Passes::All);
++
++    const std::string& name() const;
++    /// The preset's strength times `s` (1: as written): its SCANLINES and MASK_DARK scaled (at most 1),
++    /// its BRIGHTNESS' boost over 1 scaled the same.
++    void setStrength(float s);
++    /// The passes before the last run every `frames` draws only (1: each), the last pass each draw over
++    /// what they made last: for Bloom, whose glow is worked out at 30 a second and added over every frame.
++    void setRefreshEvery(int frames);
++
++    struct Impl;
++
++private:
++    explicit CrtShader(std::unique_ptr<Impl> impl);
++    std::unique_ptr<Impl> impl_;
++};
++
++} // namespace noxsdl
+diff --git a/noxsdl/src/effects.cpp b/noxsdl/src/effects.cpp
+index 1dc98cf..d1223ca 100644
+--- a/noxsdl/src/effects.cpp
++++ b/noxsdl/src/effects.cpp
+@@ -1335,15 +1335,15 @@ SDL_Texture* Effects::glowTexture(SDL_Renderer* renderer)
+ }
+ 
+ // Draws one particle blended `t` (0-1) of the way from its last step to its current one.
+-void Effects::drawParticle(SDL_Renderer* renderer, const Camera& camera, SDL_Texture* glow, const Particle& p, float t)
++void Effects::drawParticle(SDL_Renderer* renderer, const Camera& camera, SDL_Texture* glow, const Particle& p, float t, int parts)
+ {
+     // The glow image centred on the point, then the pixel blob in the particle colour.
+     const float x = p.prevX + (static_cast<float>(p.x) / 0x10000 - p.prevX) * t;
+     const float y = p.prevY + (static_cast<float>(p.y - p.z) / 0x10000 - p.prevY) * t;
+-    if (glow && p.glowRadius > 0 && p.glowIntensity > 0) {
++    if ((parts & 1) && glow && p.glowRadius > 0 && p.glowIntensity > 0) {
+         fxdraw::glow(renderer, camera, glow, x, y, p.glow, p.glowRadius, p.glowIntensity);
+     }
+-    if (p.size <= 0) {
++    if (p.size <= 0 || !(parts & 2)) {
+         return;
+     }
+     SDL_SetRenderDrawColor(renderer, p.color.r, p.color.g, p.color.b, 255);
+@@ -1427,6 +1427,16 @@ void Effects::drawParticles(SDL_Renderer* renderer, const Camera& camera, const
+     // halved the frame rate), the dots over the glows; else one by one as the game drew them.
+     const bool batched = fxdraw::DotBatch::batched();
+     fxdraw::DotBatch batch;
++    // (noxcore-arkos) Without the batches (no GPU renderer: a handheld's GLES2) the same order: every glow first,
++    // then every shape and dot. One by one, glow and dot in turn, the renderer couldn't group a single draw -
++    // a chain lightning's thousand sparks halved the frame rate here too. In two runs each is one batch.
++    std::vector<const Particle*> shapesLater;
++    struct DotLater {
++        float x, y;
++        SDL_Color color;
++        int size;
++    };
++    std::vector<DotLater> dotsLater;
+     // (The particles without a drawable: the game's pass over the scene draws them wherever they
+     // are, over the black too; noxsdl only where the eye sees their ground point, a deliberate
+     // deviation. A sorted one, again for the bloom, if the scene drew it.)
+@@ -1438,7 +1448,8 @@ void Effects::drawParticles(SDL_Renderer* renderer, const Camera& camera, const
+             continue; // out of sight
+         }
+         if (!batched) {
+-            drawParticle(renderer, camera, glowTex, p, t);
++            drawParticle(renderer, camera, glowTex, p, t, 1); // (noxcore-arkos) its glow now, its shape below
++            shapesLater.push_back(&p);
+             continue;
+         }
+         // drawParticle's smooth shapes.
+@@ -1488,8 +1499,7 @@ void Effects::drawParticles(SDL_Renderer* renderer, const Camera& camera, const
+             if (batched) {
+                 batch.point(camera, x, y, size, {color.r, color.g, color.b, 255});
+             } else {
+-                SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, 255);
+-                fxdraw::point(renderer, camera, x, y, size);
++                dotsLater.push_back({x, y, color, size}); // (noxcore-arkos) after every glow
+             }
+         };
+         if (s.twinkle) {
+@@ -1514,6 +1524,14 @@ void Effects::drawParticles(SDL_Renderer* renderer, const Camera& camera, const
+     }
+     if (batched) {
+         batch.draw(renderer);
++    } else {
++        for (const Particle* p : shapesLater) {
++            drawParticle(renderer, camera, glowTex, *p, t, 2);
++        }
++        for (const DotLater& d : dotsLater) {
++            SDL_SetRenderDrawColor(renderer, d.color.r, d.color.g, d.color.b, 255);
++            fxdraw::point(renderer, camera, d.x, d.y, d.size);
++        }
+     }
+ }
+ 
+diff --git a/noxsdl/src/effects.hpp b/noxsdl/src/effects.hpp
+index fc74d45..5e888d1 100644
+--- a/noxsdl/src/effects.hpp
++++ b/noxsdl/src/effects.hpp
+@@ -474,7 +474,9 @@ private:
+     Particle& addParticle(int x, int y, int z, int life);
+     void particleFx(const nox::client::FxEvent& fx);
+     void stepParticles(std::uint32_t frame);
+-    void drawParticle(SDL_Renderer* renderer, const Camera& camera, SDL_Texture* glow, const Particle& p, float t);
++    /// `parts`: 1 its glow, 2 its shape, 3 both (noxcore-arkos: drawParticles draws all the glows first, then
++    /// all the shapes, so each run is one batch for the renderer).
++    void drawParticle(SDL_Renderer* renderer, const Camera& camera, SDL_Texture* glow, const Particle& p, float t, int parts = 3);
+     void spawn(const nox::client::FxEvent& fx, std::uint32_t frame);
+     Spark& addSpark(const SparkType& type, int x, int y, std::uint32_t frame);
+     void sparkBurst(std::string_view type, int count, int maxSpeed, int minLife, int x, int y, std::uint32_t frame);
+diff --git a/noxsdl/src/frame.cpp b/noxsdl/src/frame.cpp
+index 957526b..2c3a051 100644
+--- a/noxsdl/src/frame.cpp
++++ b/noxsdl/src/frame.cpp
+@@ -15,8 +15,10 @@
+ #include <SDL3/SDL.h>
+ 
+ #include <algorithm>
++#include <string_view>
+ #include <cstdint>
+ #include <filesystem>
++#include <format>
+ #include <string>
+ #include <utility>
+ #include <vector>
+@@ -59,6 +61,50 @@ bool gammaRamp(const App& app)
+     return app.gamma > 1 && app.shaders && app.shaders->gamma();
+ }
+ 
++/// (noxcore-arkos) Options' Bloom on the GLES2 renderer this frame: on and loaded (at 60 FPS too: its passes
++/// are mostly at a quarter of the picture's size).
++bool glesBloomNow(const App& app)
++{
++    return app.glesBloom && app.glesBloomOn && SDL_GetTicks() >= app.bloomOffUntilMs;
++}
++
++/// The display's refresh rate (60 if it doesn't say).
++float displayRefresh(App& app)
++{
++    static float refresh = 0;
++    if (refresh <= 0) {
++        const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(app.window));
++        refresh = mode && mode->refresh_rate > 1 ? mode->refresh_rate : 60.0f;
++    }
++    return refresh;
++}
++
++/// (noxcore-arkos) Bloom steps aside while the GPU can't keep up (a lightning storm's effects): three frames late
++/// in a row (each frame on time takes a quarter off the count) and it's off for 1.5 s - 3, 6, at most 8 if it
++/// has to again within 10 s - so the frame rate holds and a heavy scene's glow, bright anyway, goes for a moment.
++void bloomBackOff(App& app, std::uint64_t previousPresentNs)
++{
++    if (!app.glesBloom || !app.glesBloomOn || previousPresentNs == 0) {
++        return;
++    }
++    const std::uint64_t nowMs = SDL_GetTicks();
++    if (nowMs < app.bloomOffUntilMs) {
++        return; // (these frames are without it)
++    }
++    const double period = 1e9 / displayRefresh(app) * (app.batterySaver ? 2 : 1);
++    const bool late = static_cast<double>(app.presentedNs - previousPresentNs) > period * 1.4;
++    app.bloomMisses = late ? app.bloomMisses + 1 : std::max(0.0f, app.bloomMisses - 0.25f);
++    if (app.bloomMisses >= 3) {
++        app.bloomBackOffMs = app.bloomLastOffMs != 0 && nowMs - app.bloomLastOffMs < 10000
++                                 ? std::min<std::uint64_t>(app.bloomBackOffMs * 2, 8000)
++                                 : 1500;
++        app.bloomLastOffMs = nowMs;
++        app.bloomOffUntilMs = nowMs + app.bloomBackOffMs;
++        app.bloomMisses = 0;
++        SDL_Log("bloom: off for %llu ms (frames late: the GPU behind)", static_cast<unsigned long long>(app.bloomBackOffMs));
++    }
++}
++
+ /// The gamma shader set for the next draws: each channel to the power 1 / (1 + (gamma - 1) / 6).
+ void setGammaShader(App& app)
+ {
+@@ -79,7 +125,13 @@ bool fitTarget(SDL_Renderer* renderer, SDL_Texture*& target, int w, int h)
+         target = nullptr;
+     }
+     if (!target) {
+-        target = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, w, h);
++        // (noxcore-arkos) On SDL's GLES2 renderer its own format (ABGR8888: RGBA bytes): RGBA8888 isn't
++        // one, and SDL wraps such a texture round a converted one, whose GL texture the CRT Effect
++        // (crt_shader.hpp) can't get at.
++        const char* rendererName = SDL_GetRendererName(renderer);
++        const SDL_PixelFormat format = rendererName && std::string_view(rendererName) == "opengles2" ? SDL_PIXELFORMAT_ABGR8888
++                                                                                                    : SDL_PIXELFORMAT_RGBA8888;
++        target = SDL_CreateTexture(renderer, format, SDL_TEXTUREACCESS_TARGET, w, h);
+         if (!target) {
+             return false;
+         }
+@@ -96,7 +148,7 @@ void beginFrame(App& app)
+ {
+     padModeFrame(app); // ((noxcpp) the question which to play with, when it's due)
+     padMenuFrame(app); // ((noxcpp) the pad: which window has it, held directions; nothing without one)
+-    if (!gammaRamp(app) && !app.letterboxed) {
++    if (!gammaRamp(app) && !app.letterboxed && !(app.crt && app.crtOn) && !glesBloomNow(app) && !(app.colour && app.colourOn)) {
+         return;
+     }
+     int w = 0, h = 0;
+@@ -146,6 +198,12 @@ void saveF12Screenshot(App& app)
+ /// panel keeps it in its texture for the panel (through the ramp into one of its own: playTestGamma).
+ void endFrame(App& app)
+ {
++    // (noxcore-arkos) The volume bar over everything (into the frame's target: through the CRT effect too).
++    if (app.volumeOsd) {
++        int ow = 0, oh = 0;
++        SDL_GetCurrentRenderOutputSize(app.renderer, &ow, &oh);
++        app.volumeOsd->draw(app.renderer, app.font.get(), ow, oh);
++    }
+     if (gameInPanel(app) && app.gammaTarget && SDL_GetRenderTarget(app.renderer) == app.gammaTarget) {
+         app.playTestFrame = app.gammaTarget;
+         if (gammaRamp(app)) {
+@@ -166,24 +224,87 @@ void endFrame(App& app)
+         SDL_SetRenderTarget(app.renderer, nullptr);
+         return;
+     }
+-    if (SDL_GetRenderTarget(app.renderer) == app.gammaTarget && app.gammaTarget) {
++    // (noxcore-arkos) The frame's target: gammaTarget, or bloomTarget once prepareBloom put the world with its glow
++    // there (the HUD and windows then drawn over it, unglowed).
++    SDL_Texture* const frameTarget = SDL_GetRenderTarget(app.renderer);
++    if (app.gammaTarget && frameTarget && (frameTarget == app.gammaTarget || (app.bloomPrepared && frameTarget == app.bloomTarget))) {
+         SDL_SetRenderTarget(app.renderer, nullptr);
+         const bool gamma = gammaRamp(app);
+         if (app.letterboxed) { // the bars
+             SDL_SetRenderDrawColor(app.renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
+             SDL_RenderClear(app.renderer);
+         }
++        // (noxcore-arkos) Options' CRT Effect: through its shader passes (crt_shader.hpp) instead.
++        bool crtDrawn = false;
++        SDL_Texture* picture = frameTarget;
++        int ow = 0, oh = 0;
++        SDL_GetCurrentRenderOutputSize(app.renderer, &ow, &oh);
++        const SDL_Rect area = app.letterboxed ? SDL_Rect{static_cast<int>(app.gameArea.x), static_cast<int>(app.gameArea.y),
++                                                         static_cast<int>(app.gameArea.w), static_cast<int>(app.gameArea.h)}
++                                              : SDL_Rect{0, 0, ow, oh};
++        const bool crt = app.crt && app.crtOn && !gamma;
++        // (noxcore-arkos) Softer Reds: the frame's colours, straight onto the window, or into colourTarget for the
++        // CRT Effect after it.
++        if (app.colour && app.colourOn && !gamma) {
++            if (crt) {
++                float tw = 0, th = 0;
++                SDL_GetTextureSize(picture, &tw, &th);
++                const int iw = static_cast<int>(tw), ih = static_cast<int>(th);
++                if (fitTarget(app.renderer, app.colourTarget, iw, ih)) {
++                    SDL_SetRenderTarget(app.renderer, app.colourTarget);
++                    SDL_FlushRenderer(app.renderer);
++                    if (app.colour->draw(picture, SDL_Rect{0, 0, iw, ih}, iw, ih, true)) {
++                        picture = app.colourTarget;
++                    }
++                    SDL_SetRenderTarget(app.renderer, nullptr);
++                }
++            } else {
++                SDL_FlushRenderer(app.renderer); // (the bars' clear first)
++                crtDrawn = app.colour->draw(picture, area, ow, oh);
++            }
++        }
++        if (crt && !crtDrawn) {
++            SDL_FlushRenderer(app.renderer); // (the bars' clear first; the GL state SDL keeps is put back)
++            crtDrawn = app.crt->draw(picture, area, ow, oh);
++        }
++        if (!crtDrawn) {
+         if (gamma) {
+             setGammaShader(app);
+         }
+-        SDL_RenderTexture(app.renderer, app.gammaTarget, nullptr, app.letterboxed ? &app.gameArea : nullptr);
++        SDL_RenderTexture(app.renderer, picture, nullptr, app.letterboxed ? &app.gameArea : nullptr);
+         if (gamma) {
+             SDL_SetGPURenderState(app.renderer, nullptr);
+         }
++        }
+     }
+     if (std::exchange(app.screenshotWanted, false)) {
+         saveF12Screenshot(app);
+     }
++    app.bloomPrepared = false; // (noxcore-arkos) made again by the next frame's world
++}
++
++/// (noxcore-arkos) Bloom on the world alone: the world just drawn (gammaTarget) through the bloom's passes into
++/// bloomTarget, which the rest of the frame - the HUD, the windows, the book, a chapter's picture - is then drawn
++/// into, over the glow and unglowed. (Added over the finished frame, the glow lit the interface up too.)
++void prepareBloom(App& app)
++{
++    app.bloomPrepared = false;
++    if (!glesBloomNow(app) || gammaRamp(app) || !app.gammaTarget || SDL_GetRenderTarget(app.renderer) != app.gammaTarget) {
++        return;
++    }
++    float tw = 0, th = 0;
++    SDL_GetTextureSize(app.gammaTarget, &tw, &th);
++    const int w = static_cast<int>(tw), h = static_cast<int>(th);
++    if (!fitTarget(app.renderer, app.bloomTarget, w, h)) {
++        return;
++    }
++    SDL_SetRenderTarget(app.renderer, app.bloomTarget);
++    SDL_FlushRenderer(app.renderer); // (the world drawn first; SDL's GL state is put back after)
++    if (app.glesBloom->draw(app.gammaTarget, SDL_Rect{0, 0, w, h}, w, h, true)) {
++        app.bloomPrepared = true;
++    } else {
++        SDL_SetRenderTarget(app.renderer, app.gammaTarget); // (couldn't: the frame goes on plainly)
++    }
+ }
+ 
+ namespace {
+@@ -220,6 +341,34 @@ void noteFrameStats(App& app)
+             static_cast<double>(t[t.size() * 99 / 100]), static_cast<double>(t.back()), static_cast<int>(over), made - app.madeBefore,
+             loads.misses, loads.missMs, loads.waits, loads.waitMs, app.sprites ? app.sprites->textureBytes() >> 20 : 0,
+             app.sprites ? app.sprites->loaded() : 0, app.effects ? app.effects->size() : 0);
++    if (app.sprites) {
++        if (const std::string madeNow = app.sprites->takeMadeSummary(); !madeNow.empty()) {
++            SDL_Log("made on demand: %s", madeNow.c_str()); // (noxcore-arkos)
++        }
++    }
++    if (!app.frameWork.empty() && app.frameWork.size() == app.framePresent.size()) {
++        // (noxcore-arkos) The frames past 20 ms (a refresh missed): their work and their present's wait.
++        std::size_t slow = 0;
++        double work = 0, wait = 0, workMax = 0, waitMax = 0;
++        for (std::size_t i = 0; i < app.frameWork.size(); ++i) {
++            const double w = app.frameWork[i], q = app.framePresent[i];
++            if (w + q > 20.0) {
++                ++slow;
++                work += w;
++                wait += q;
++                workMax = std::max(workMax, w);
++                waitMax = std::max(waitMax, q);
++            }
++        }
++        auto all = app.frameWork;
++        std::sort(all.begin(), all.end());
++        SDL_Log("frame work: median %.2f ms, p99 %.2f ms; %zu slow frames: work avg %.2f (max %.2f) ms, present wait avg %.2f "
++                "(max %.2f) ms",
++                static_cast<double>(all[all.size() / 2]), static_cast<double>(all[all.size() * 99 / 100]), slow,
++                slow ? work / static_cast<double>(slow) : 0.0, workMax, slow ? wait / static_cast<double>(slow) : 0.0, waitMax);
++    }
++    app.frameWork.clear();
++    app.framePresent.clear();
+     if (!app.worldDrawTimes.empty()) {
+         // The 2D world's draw on this thread (floor, scene, a session's pending edits), less the GPU's own time.
+         auto w = app.worldDrawTimes;
+@@ -255,7 +404,48 @@ void present(App& app)
+     }
+     devhooks::beforePresent(app.renderer);
+ #endif
++    // (noxcore-arkos) Battery Saver: 30 FPS, each frame on screen for exactly two refreshes. The last
++    // present returned at a vblank (vsync, double buffering); this one waits past the next vblank before
++    // it's handed over, so it shows at the one after - even pacing (45 FPS on a 60 Hz screen couldn't be).
++    if (app.batterySaver && app.presentedNs != 0) {
++        static float refresh = 0;
++        if (refresh <= 0) {
++            const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(app.window));
++            refresh = mode && mode->refresh_rate > 1 ? mode->refresh_rate : 60.0f;
++        }
++        // (just past the refresh between: the GPU has the most of the next one for this frame)
++        const auto due = app.presentedNs + static_cast<std::uint64_t>(1.03e9 / refresh);
++        if (const std::uint64_t now = SDL_GetTicksNS(); now < due) {
++            SDL_DelayPrecise(due - now);
++        }
++    }
++    const std::uint64_t handOverNs = SDL_GetTicksNS();
++    const std::uint64_t previousPresentNs = app.presentedNs;
+     SDL_RenderPresent(app.renderer);
++    app.presentedNs = SDL_GetTicksNS();
++    bloomBackOff(app, previousPresentNs);
++    if (app.frameStats && app.lastPresentNs != 0) {
++        // (noxcore-arkos) Each frame's own work (last present's return to this hand-over) and its present's
++        // wait (the GPU finishing, the flip), for where a slow frame's time went.
++        app.frameWork.push_back(static_cast<float>(handOverNs - app.lastPresentNs) / 1e6f);
++        app.framePresent.push_back(static_cast<float>(app.presentedNs - handOverNs) / 1e6f);
++        // A frame whose own work ran long: where its time went, point to point (App::frameMarks).
++        if (handOverNs - app.lastPresentNs > 12'000'000 && app.frameMarks[0] >= app.lastPresentNs) {
++            static constexpr const char* kParts[] = {"events", "host+audio", "network", "map+look", "sounds+client",
++                                                     "scene prep", "world draw", "hud+windows", "frame end"};
++            std::string parts;
++            std::uint64_t at = app.lastPresentNs;
++            for (std::size_t i = 0; i < app.frameMarks.size(); ++i) {
++                if (app.frameMarks[i] >= at) {
++                    parts += std::format("{} {:.1f}, ", kParts[i], static_cast<double>(app.frameMarks[i] - at) / 1e6);
++                    at = app.frameMarks[i];
++                }
++            }
++            parts += std::format("to present {:.1f}", static_cast<double>(handOverNs - at) / 1e6);
++            SDL_Log("slow frame: %.1f ms of work: %s ms", static_cast<double>(handOverNs - app.lastPresentNs) / 1e6, parts.c_str());
++        }
++    }
++    app.frameMarks = {};
+     if (app.sprites) {
+         // (HD decodes put in place, what wasn't drawn for a while let go: SpriteCache.)
+         app.sprites->endFrame(SDL_GetTicks());
+diff --git a/noxsdl/src/game_cursor.cpp b/noxsdl/src/game_cursor.cpp
+index fa1ca67..a909d80 100644
+--- a/noxsdl/src/game_cursor.cpp
++++ b/noxsdl/src/game_cursor.cpp
+@@ -203,6 +203,11 @@ void drawCursor(App& app, CursorType type, float scale)
+         }
+         return;
+     }
++    // (noxcore-arkos) The question with no mouse connected (a handheld's own controls): no pointer,
++    // which would sit at its start in the top left.
++    if (padModeAsking(app) && !app.testMouse && !SDL_HasMouse()) {
++        return;
++    }
+     if (!app.cursor || (!app.testMouse && SDL_GetMouseFocus() != app.window)) {
+         return;
+     }
+diff --git a/noxsdl/src/game_session.cpp b/noxsdl/src/game_session.cpp
+index 0ae82dc..0742365 100644
+--- a/noxsdl/src/game_session.cpp
++++ b/noxsdl/src/game_session.cpp
+@@ -758,6 +758,12 @@ void setUpLiveSession(App& app, const std::string& host)
+                                                 app.font.get());
+     app.inventory->setSound([&app](std::uint32_t id) { uiSound(app, id); });
+     app.inventory->setClearSecondary([&app] { app.live->client().setSecondaryWeapon(0); });
++    app.inventory->setToggleMap([&app] { // (noxcore-arkos) the inventory's map square
++        if (app.minimap) {
++            app.minimap->toggle();
++            uiSound(app, app.minimap->shown() ? 0x310 : 0x311); // MapOpen / MapClose, as the map key's
++        }
++    });
+     app.summon = std::make_unique<SummonWindow>(app.things, app.strings.get(), *app.sprites, app.font.get());
+     app.summon->setSound([&app](std::uint32_t id) { uiSound(app, id); });
+     startBook(app);
+diff --git a/noxsdl/src/gui.cpp b/noxsdl/src/gui.cpp
+index 351db38..4cd2a7b 100644
+--- a/noxsdl/src/gui.cpp
++++ b/noxsdl/src/gui.cpp
+@@ -452,10 +452,20 @@ void Gui::drawNav(Painter& p)
+     if (!f || std::ranges::find(candidates, f) == candidates.end()) {
+         return;
+     }
++    // (noxcore-arkos) A list shows where the pad is with its own selected line: no frame round it too (a
++    // yellow box round the save list, say, against its all-black box).
++    if (f->type == nox::gui::WindowType::ScrollListBox) {
++        return;
++    }
+     // The game's own look leads: a button lit as the mouse lights it gets a faint frame only.
+     const SDL_Rect r = screenRect(*f);
+     const bool litItself = (f->state & kLit) && (f->status & st::Image) && !f->hiliteImage.empty();
+-    drawFocusFrame(p.renderer(), p.toOutput(r.x, r.y, r.w, r.h), p.scale(), litItself ? FocusLook::Lit : FocusLook::Normal);
++    // (noxcore-arkos) A button lit by its own art (the game menu's red bars) as the mouse lights it: that
++    // alone, as on a PC with the mouse - the gold frame round it too made it look too bright and glowy.
++    if (litItself) {
++        return;
++    }
++    drawFocusFrame(p.renderer(), p.toOutput(r.x, r.y, r.w, r.h), p.scale(), FocusLook::Normal);
+ }
+ 
+ void Gui::padFocus(Window* w)
+diff --git a/noxsdl/src/hud.cpp b/noxsdl/src/hud.cpp
+index 2e71ad1..8c9b495 100644
+--- a/noxsdl/src/hud.cpp
++++ b/noxsdl/src/hud.cpp
+@@ -499,8 +499,15 @@ void Hud::draw(SDL_Renderer* renderer, Font* font, SpriteCache& sprites, const n
+     // modifier's and the button's), small, centred on game pixel (cx, cy).
+     const auto padKey = [&](const pad::PromptLabels& prompt, float cx, float cy, float size) {
+         static const pad::GlyphInk ink{{1, 1, 1, 1}, {0.05f, 0.04f, 0.03f, 0.85f}, {0.55f, 0.52f, 0.48f, 1}};
++        // (noxcore-arkos) 1.6 times the size: at a handheld's 640 x 480 the 8-10 pixel prompts on the
++        // spell slots and potions couldn't be read; a pair (L2 + Select) 1.3 times, being wider and taller.
++        // Kept on screen at every edge (the bottom cut the book's L2 + Select off).
++        size *= prompt.modifier ? 1.3f : 1.6f;
+         const float width = pad::promptWidth(font, prompt, size * l.s);
+-        pad::drawPrompt(renderer, font, prompt, std::round(cx * l.s - width / 2), cy * l.s, size * l.s, ink);
++        const float height = pad::promptHeight(prompt, size * l.s);
++        const float left = std::clamp(std::round(cx * l.s - width / 2), 1.0f, std::max(1.0f, static_cast<float>(w) - width - 1));
++        const float mid = std::min(cy * l.s, static_cast<float>(h) - height / 2 - 1);
++        pad::drawPrompt(renderer, font, prompt, left, mid, size * l.s, ink);
+     };
+ 
+     // ---- the quickbar (quickBarCreate)
+diff --git a/noxsdl/src/inventory.cpp b/noxsdl/src/inventory.cpp
+index 3620506..dedb61d 100644
+--- a/noxsdl/src/inventory.cpp
++++ b/noxsdl/src/inventory.cpp
+@@ -625,6 +625,17 @@ void Inventory::drawDoll(SDL_Renderer* r, const nox::client::World& world, std::
+     }
+ }
+ 
++void Inventory::warm(SDL_Renderer* r, const nox::client::World& world, std::uint16_t us, int w, int h)
++{
++    const auto state = state_;
++    const auto slide = slide_;
++    state_ = 2;
++    slide_ = 0;
++    draw(r, world, us, w, h, SDL_FPoint{-10000, -10000});
++    state_ = state;
++    slide_ = slide;
++}
++
+ void Inventory::draw(SDL_Renderer* r, const nox::client::World& world, std::uint16_t us, int w, int h,
+                      SDL_FPoint mouse)
+ {
+@@ -654,8 +665,11 @@ void Inventory::draw(SDL_Renderer* r, const nox::client::World& world, std::uint
+             return false;
+         }
+         static const pad::GlyphInk ink{{1, 1, 1, 1}, {0.05f, 0.04f, 0.03f, 0.85f}, {0.55f, 0.52f, 0.48f, 1}};
++        size *= padSwap_->modifier ? 1.3f : 1.6f; // (noxcore-arkos) readable at a handheld's 640 x 480, as the HUD's (hud.cpp)
+         const float width = pad::promptWidth(font_, *padSwap_, size * s);
+-        pad::drawPrompt(r, font_, *padSwap_, std::round(cx * s - width / 2), cy * s, size * s, ink);
++        const float left = std::max(1.0f, std::round(cx * s - width / 2));
++        const float mid = std::min(cy * s, static_cast<float>(h) - pad::promptHeight(*padSwap_, size * s) / 2 - 1);
++        pad::drawPrompt(r, font_, *padSwap_, left, mid, size * s, ink);
+         return true;
+     };
+     // Ammo and charges (ours, not the game's blue): white and bold, the font drawn twice a pixel
+@@ -1218,6 +1232,11 @@ bool Inventory::mouseUp(float x, float y, int w, int h, const nox::client::World
+             toggleIdentify();
+             return true;
+         }
++        // (noxcore-arkos) The map square (the third): the map shown or hidden.
++        if (state_ == 2 && !journal_ && in(kSpecial, px0, py0) && (static_cast<int>(py0) - 13) / kCell == 2 && toggleMap_) {
++            toggleMap_();
++            return true;
++        }
+         return state_ == 2 && contains(x, y, w, h);
+     }
+     const Drag d = *drag_;
+@@ -1557,6 +1576,10 @@ bool Inventory::padAccept(const PadSpot& spot, int w, int h, SDL_Point ground, c
+             toggleIdentify(); // the magnifier
+             return true;
+         }
++        if (spot.index == 2 && !journal_ && toggleMap_) {
++            toggleMap_(); // (noxcore-arkos) the map square: the map shown or hidden
++            return true;
++        }
+         return false;
+     case PadSpotKind::Journal:
+     case PadSpotKind::Secondary:
+diff --git a/noxsdl/src/inventory.hpp b/noxsdl/src/inventory.hpp
+index 0d2001c..c4de04e 100644
+--- a/noxsdl/src/inventory.hpp
++++ b/noxsdl/src/inventory.hpp
+@@ -128,6 +128,9 @@ public:
+     /// weapon taken from its cell is dropped out of the inventory, worn or quick-clicked (the exe's
+     /// drag start did it at once, a move within the inventory too: OB-156, fixed).
+     void setClearSecondary(std::function<void()> clear) { clearSecondary_ = std::move(clear); }
++    /// (noxcore-arkos) The special column's map square chosen (mouse or pad): the map shown or hidden, as
++    /// the game's own does. (NoX Core drew it, lit while the map is up, but nothing answered it.)
++    void setToggleMap(std::function<void()> toggle) { toggleMap_ = std::move(toggle); }
+     /// The drag's cancel (Gui_CancelDragAndDrop's): a thing dragged from a cell put back at its
+     /// stack's end; the drag over.
+     void cancelDrag();
+@@ -199,6 +202,9 @@ public:
+     void update(const nox::client::World& world, std::uint32_t frame);
+     void draw(SDL_Renderer* renderer, const nox::client::World& world, std::uint16_t us, int w, int h,
+               SDL_FPoint mouse);
++    /// (noxcore-arkos) Drawn once as if open, into whatever target is set (an off-screen one): the
++    /// images it shows (the items' colours, the doll's armour) made then, not as it first opens.
++    void warm(SDL_Renderer* renderer, const nox::client::World& world, std::uint16_t us, int w, int h);
+ 
+     /// Mouse in output pixels. `toWorld` maps a point to world coordinates (for drops). Returns
+     /// whether the inventory (or the weapon panel) took the event.
+@@ -339,6 +345,7 @@ private:
+     std::map<std::uint16_t, std::uint32_t> filed_;
+     /// clientSetAltWeapon(0) (the client's secondary weapon none, the server told).
+     std::function<void()> clearSecondary_;
++    std::function<void()> toggleMap_; ///< (noxcore-arkos) setToggleMap
+     int state_ = 0;       ///< 0 closed, 1 opening, 2 open, 3 closing
+     int slide_ = -225;    ///< the panel's top
+     int scroll_ = 0;      ///< tray scroll in pixels, 0-850
+diff --git a/noxsdl/src/main.cpp b/noxsdl/src/main.cpp
+index ff4260f..ec5031e 100644
+--- a/noxsdl/src/main.cpp
++++ b/noxsdl/src/main.cpp
+@@ -57,6 +57,7 @@
+ #include "mod_hotkeys.hpp"
+ #include "mods_folder.hpp"
+ #include "new_game.hpp"
++#include "player_art.hpp"
+ #include "predicted_drop.hpp"
+ #include "snapshot_pacing.hpp"
+ #include "window_density.hpp"
+@@ -180,6 +181,9 @@ void syncLiveMap(App& app)
+     if (client.mapName().empty() || client.mapLoads() == app.liveMapLoads) {
+         return;
+     }
++    if (app.audio) {
++        app.audio->holdMusic(true); // (noxcore-arkos) a new map on its way: its music once it shows
++    }
+     const auto path = app.live->mapPath();
+     if (!path) {
+         return; // still downloading
+@@ -213,6 +217,61 @@ void syncLiveMap(App& app)
+     }
+ }
+ 
++/// (noxcore-arkos) Our character's look made ahead: each layer of every animation in what they wear and
++/// hold (most used first), from each map's start and on each change of armour, weapon or colours - not
++/// as each new pose is first drawn (that hitched). While the map is held back (holdMap: still loading)
++/// in large steps; while playing a millisecond a frame (the pages' uploads come on top).
++void warmLook(App& app)
++{
++    if (!app.live || !app.art || !app.sprites) {
++        return;
++    }
++    const auto& client = app.live->client();
++    const auto pl = client.world().players().find(client.netCode());
++    if (pl == client.world().players().end() || (pl->second.status & 1)) {
++        return;
++    }
++    const auto& p = pl->second;
++    std::uint64_t key = 1469598103934665603ull;
++    const auto mix = [&key](std::uint64_t v) { key = (key ^ v) * 1099511628211ull; };
++    mix(p.armorEquip);
++    mix(p.weaponEquip);
++    mix(p.status & 0x400);
++    for (const auto c : p.colors) {
++        mix(c);
++    }
++    for (const auto* mods : {&p.armorModifiers, &p.weaponModifiers}) {
++        for (const auto& [bit, m] : *mods) {
++            mix(bit);
++            mix(static_cast<std::uint64_t>(m[0]) | m[1] << 8 | m[2] << 16 | static_cast<std::uint64_t>(m[3]) << 24);
++        }
++    }
++    if (key != app.lookWarmKey) {
++        app.lookWarmKey = key;
++        app.lookWarmQueue.clear();
++        app.lookWarmNext = 0;
++        app.lookWarmMs = 0;
++        if (const TypeArt* body = app.art->get("NewPlayer")) {
++            app.lookWarmQueue = playerLookImages(body->draw, PlayerLook{p.armorEquip, p.weaponEquip, 0}, &p, app.modifiers);
++        }
++    }
++    if (app.lookWarmNext >= app.lookWarmQueue.size()) {
++        return;
++    }
++    const std::uint64_t start = SDL_GetTicksNS();
++    const std::uint64_t until = start + (app.mapHeld ? 40'000'000 : 1'000'000);
++    do {
++        const auto& [ref, colours] = app.lookWarmQueue[app.lookWarmNext++];
++        app.sprites->tinted(ref, colours);
++    } while (app.lookWarmNext < app.lookWarmQueue.size() && ((app.lookWarmNext & 3) || SDL_GetTicksNS() < until));
++    app.lookWarmMs += static_cast<double>(SDL_GetTicksNS() - start) / 1e6;
++    if (app.lookWarmNext == app.lookWarmQueue.size()) {
++        SDL_Log("player look: %zu layer images made ahead in %.0f ms", app.lookWarmQueue.size(), app.lookWarmMs);
++        app.lookWarmQueue = {};
++        app.lookWarmNext = 0;
++    }
++}
++
+ /// Whether the map just loaded is still held back this frame (App::mapHeld): till the session's
+ /// and its own HD images are in (SpriteCache::preloading) and the HD floor in view is composited,
+ /// at most kMapHoldMs (then the rest are made as they're first drawn, still in HD). Without the
+@@ -224,6 +283,9 @@ void holdMap(App& app)
+     constexpr std::uint64_t kOriginalsMs = 8;
+     app.mapHeld = false;
+     if (app.mapHeldSinceMs == 0 || !app.sprites) {
++        if (app.audio) {
++            app.audio->setPaused(false); // (noxcore-arkos) the level shown: heard again (preloadMap paused it)
++        }
+         return;
+     }
+     const std::uint64_t held = SDL_GetTicks() - app.mapHeldSinceMs;
+@@ -240,11 +302,20 @@ void holdMap(App& app)
+                         : app.view->prefetchOriginals(at, *app.sprites, SDL_GetTicksNS() + kOriginalsMs * 1000000)) ||
+                   waiting;
+     }
++    // (noxcore-arkos) And till our character's look is made (warmLook), the loading screen still up: at most
++    // 2 s for the player to arrive, 8 s in all.
++    if (!pack && held < 8000 &&
++        ((app.lookWarmKey == 0 && held < 2000) || app.lookWarmNext < app.lookWarmQueue.size())) {
++        waiting = true;
++    }
+     if (!waiting || held >= kMapHoldMs) {
+         SDL_Log("map %s: shown after %llu ms of %s%s; textures %s", app.viewMap.c_str(), static_cast<unsigned long long>(held),
+                 pack ? "loading its HD images" : "making its first view's images",
+                 waiting ? " (timed out: the rest are made as they're drawn)" : "", app.sprites->textureSummary().c_str());
+         app.mapHeldSinceMs = 0;
++        if (app.audio) {
++            app.audio->setPaused(false); // (noxcore-arkos) the level shown: heard again
++        }
+     } else {
+         app.mapHeld = true;
+     }
+@@ -282,6 +353,14 @@ void speech(App& app)
+     if (!app.audio || !app.live || !app.strings) {
+         return;
+     }
++    // (noxcore-arkos) Not while a chapter's screen is up: its own line ("The work of a great wizard...")
++    // has the one voice channel, and skipping the screen stops that channel. An NPC's line opened
++    // meanwhile (the captain's, as the map starts) waited and is spoken once the screen is gone -
++    // it used to take the channel at once, be stopped by the skip, and never be heard.
++    if ((app.cinematics && app.cinematics->briefingShown()) || app.mapHeld ||
++        app.live->client().mapLoads() != app.liveMapLoads) { // (nor while the level still loads)
++        return;
++    }
+     const auto& world = app.live->client().world();
+     std::string id;
+     if (world.dialog().open) {
+@@ -805,6 +884,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
+     }
+     SDL_Log("renderer: %s", SDL_GetRendererName(app->renderer));
+     SDL_SetRenderVSync(app->renderer, 1); // (Options' VSync and Display follow from noxcore.cfg: applyExtras)
++    showLoading(*app); // (noxcore-arkos) from the first moment, till the logos
+ 
+     try {
+         const fs::path& gameDir = app->gameDir;
+@@ -821,6 +901,29 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
+         app->sprites = std::make_unique<SpriteCache>(app->renderer, *app->bag);
+         app->sprites->setPlaceholders(app->hdPlaceholders);
+         app->shaders = GpuShaders::create(app->renderer); // (only on the GPU renderer)
++        if (!app->shaders) {
++            // (noxcore-arkos) Options' CRT Effect on SDL's GLES2 renderer: shaders/crt.glslp beside the exe.
++            const char* crtBase = SDL_GetBasePath();
++            const fs::path crtPreset = (crtBase ? fs::path(reinterpret_cast<const char8_t*>(crtBase)) : fs::path()) / "shaders" / "crt.glslp";
++            std::error_code crtEc;
++            if (fs::exists(crtPreset, crtEc)) {
++                app->crt = CrtShader::load(app->renderer, crtPreset);
++            }
++            // (And Options' Softer Reds: shaders/colour.glslp.)
++            if (const fs::path colourPreset = crtPreset.parent_path() / "colour.glslp"; fs::exists(colourPreset, crtEc)) {
++                app->colour = CrtShader::load(app->renderer, colourPreset);
++            }
++            // (And Options' Bloom: shaders/bloom.glslp.)
++            if (const fs::path bloomPreset = crtPreset.parent_path() / "bloom.glslp"; fs::exists(bloomPreset, crtEc)) {
++                app->glesBloom = CrtShader::load(app->renderer, bloomPreset);
++                if (app->glesBloom) {
++                    // (Each frame: worked out every other one, the glow trailed a frame behind anything bright that
++                    // moved and as the view scrolled - a double image. Its passes are a 160 x 120 picture's: cheap.)
++                    app->glesBloom->setRefreshEvery(1);
++                }
++            }
++        }
++        app->volumeOsd = VolumeOsd::start(); // (noxcore-arkos) the volume bar over the game
+         if (app->shaders) {
+             app->sprites->setMaterialShader(app->shaders->material(), app->shaders->materialSplit());
+             app->sprites->setPendingShader(app->shaders->pending()); // (a map editor session's pending edits)
+@@ -1285,6 +1388,14 @@ void pressWithHand(App& app, std::uint32_t code, Act act)
+ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
+ {
+     auto* app = static_cast<App*>(appstate);
++    // (noxcore-arkos) A handheld's volume buttons come as keys (its gpio-keys): the system's volume, not the
++    // game's - as any key they skipped the intro movies. The volume bar reads them itself (volume_osd).
++    if ((event->type == SDL_EVENT_KEY_DOWN || event->type == SDL_EVENT_KEY_UP) &&
++        (event->key.scancode == SDL_SCANCODE_VOLUMEUP || event->key.scancode == SDL_SCANCODE_VOLUMEDOWN ||
++         event->key.scancode == SDL_SCANCODE_MUTE || event->key.key == SDLK_VOLUMEUP || event->key.key == SDLK_VOLUMEDOWN ||
++         event->key.key == SDLK_MUTE)) {
++        return SDL_APP_CONTINUE;
++    }
+     // (noxcpp) The game controllers first: the pads kept, the device in use; a pad button's edge
+     // for the bindings below (or, with a menu up, its MenuBack as Escape: the event is that key's).
+     const std::optional<pad::PadEdge> padEdge = padEventFirst(*app, *event);
+@@ -2710,6 +2821,23 @@ void drawGameHud(App& app)
+             ui->drawHud(app, app.renderer, modeHud);
+         }
+     }
++    // (noxcore-arkos) The inventory drawn once off screen as soon as the map's items are in (under
++    // its fade from black):
++    // what it shows (the items' colours, the doll's armour) made then, not as it first opens.
++    if (app.inventory && !app.inventoryWarmed && !app.inventory->isOpen() && !client.world().self().inventory.empty() &&
++        ++app.inventoryWarmFrames > 1) {
++        app.inventoryWarmed = true;
++        SDL_Texture* const previous = SDL_GetRenderTarget(app.renderer);
++        const int ww = static_cast<int>(app.camera.viewWidth), wh = static_cast<int>(app.camera.viewHeight);
++        if (SDL_Texture* warmTarget = SDL_CreateTexture(app.renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, ww, wh)) {
++            const std::uint64_t start = SDL_GetTicksNS();
++            SDL_SetRenderTarget(app.renderer, warmTarget);
++            app.inventory->warm(app.renderer, client.world(), client.netCode(), ww, wh);
++            SDL_SetRenderTarget(app.renderer, previous);
++            SDL_DestroyTexture(warmTarget);
++            SDL_Log("inventory: drawn ahead in %.0f ms", static_cast<double>(SDL_GetTicksNS() - start) / 1e6);
++        }
++    }
+     if (app.inventory && app.renderGui && (hudPieces || app.inventory->isOpen())) {
+         // (Shut, it's the weapon panel and the buffs' row: HUD pieces.)
+         app.inventory->setMulticlass(client.multiclass());
+@@ -2786,6 +2914,7 @@ void runConsoleScript(App& app)
+ SDL_AppResult SDL_AppIterate(void* appstate)
+ {
+     auto* app = static_cast<App*>(appstate);
++    markFrame(*app, 0);
+     LocalHost::pumpRetired(); // (hosts that left their game, gone once their players acked)
+     tickHost(*app);
+     checkSession(*app); // (a map editor session's client side)
+@@ -2824,6 +2953,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
+     if (app->audio) {
+         app->audio->update();
+     }
++    markFrame(*app, 1);
+     std::vector<MapView::SceneSprite> extra;
+     std::vector<SDL_FPoint> markers;
+     std::vector<HealthBar> healthBars;
+@@ -2873,6 +3003,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
+             capturePlayTest(*app, false);
+         }
+         app->live->update();
++        markFrame(*app, 2);
+         if (app->sessionLeaveAtMs != 0 && app->editSession && SDL_GetTicks() >= app->sessionLeaveAtMs) {
+             app->sessionLeaveAtMs = 0;
+             SDL_Log("(test) the session's game left, as its Quit menu's Leave");
+@@ -2928,6 +3059,8 @@ SDL_AppResult SDL_AppIterate(void* appstate)
+         syncLiveMap(*app);
+         syncWalls(*app);
+         holdMap(*app);
++        warmLook(*app);
++        markFrame(*app, 3);
+         if (app->view) {
+             app->view->setDoorAngles(client.world().game().doorAngles);
+             app->view->setStatics(client.world().game().statics);
+@@ -2965,7 +3098,17 @@ SDL_AppResult SDL_AppIterate(void* appstate)
+                     app->audio->cue(cue);
+                 }
+             }
+-            app->audio->releaseCues(app->interpolator.gameTime());
++            // (noxcore-arkos) Held while a chapter's screen is up: the map's first sounds (the arrival's
++            // magic) came with the map, under the chapter picture; now they come as the game shows. Held too
++            // while the level is still loading ("Loading...": holdMap): heard as it appears, not before.
++            // (And till the client's new map is loaded at all: a save's first sounds came a frame or two before it.)
++            // The music the same way (a loaded save's, the map script's): Audio::holdMusic.
++            const bool held = (app->cinematics && app->cinematics->briefingShown()) || app->mapHeld ||
++                              client.mapLoads() != app->liveMapLoads || client.mapName().empty();
++            app->audio->holdMusic(held);
++            if (!held) {
++                app->audio->releaseCues(app->interpolator.gameTime());
++            }
+         } else {
+             for (const auto& cue : client.takeAudio()) { // silent: the gestures still show
+                 if (cue.kind == nox::client::AudioCue::Kind::SpellChant && app->chant) {
+@@ -2973,6 +3116,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
+                 }
+             }
+         }
++        markFrame(*app, 4);
+         bookEvents(*app);
+         if (app->flight) {
+             // A frame of the flight per client frame (bookDrawFn draws it: 30 a second), by the wall
+@@ -3092,7 +3236,20 @@ SDL_AppResult SDL_AppIterate(void* appstate)
+             // The fades, bars and briefings' client frames (cinematics.hpp).
+             // (Held: a movie playing, the map held for its HD images; the black's watch waits.)
+             const bool held = app->mapHeld || (app->movie && app->movie->active());
+-            app->cinematics->update(SDL_GetTicks(), inGame, app->viewHeight, ownClass(*app), held);
++            // (noxcore-arkos) Their clock stands still while "Loading..." is up (mapHeld): loading only loads. A
++            // chapter's fade-in (and its voice after it) ran out behind the loading screen; now they run from
++            // their start as the level shows, as if the load took no time.
++            const std::uint64_t nowMs = SDL_GetTicks();
++            if (app->mapHeld) {
++                if (app->cineFrozenAtMs == 0) {
++                    app->cineFrozenAtMs = nowMs;
++                }
++            } else if (app->cineFrozenAtMs != 0) {
++                app->cineHeldMs += nowMs - app->cineFrozenAtMs;
++                app->cineFrozenAtMs = 0;
++            }
++            const std::uint64_t cineNow = (app->cineFrozenAtMs != 0 ? app->cineFrozenAtMs : nowMs) - app->cineHeldMs;
++            app->cinematics->update(cineNow, inGame, app->viewHeight, ownClass(*app), held);
+         }
+         chooseCursor(*app, inGame);
+     } else {
+@@ -3124,12 +3281,18 @@ SDL_AppResult SDL_AppIterate(void* appstate)
+     // world that frame (one game frame's time, however long the game's clock stands: white_flash.hpp).
+     const bool whiteFlash = app->live && app->effects->whiteFlash(SDL_GetTicks(), app->view && worldShown);
+     const std::uint8_t clear = whiteFlash ? 255 : 0;
++    markFrame(*app, 5);
+     beginFrame(*app);
+     SDL_SetRenderDrawColor(app->renderer, clear, clear, clear, SDL_ALPHA_OPAQUE);
+     SDL_RenderClear(app->renderer);
+     if (app->view && !whiteFlash && worldShown) {
+         drawWorld(*app, extra, liveCodes);
++        // (noxcore-arkos) Bloom's glow from the world alone: not the HUD, the windows, nor a chapter's picture.
++        if (app->live && !(app->cinematics && app->cinematics->briefingShown())) {
++            prepareBloom(*app);
++        }
+     }
++    markFrame(*app, 6);
+     // Drawables without art yet (players: PlayerDraw isn't decoded) as markers.
+     SDL_SetRenderDrawColor(app->renderer, 255, 220, 64, SDL_ALPHA_OPAQUE);
+     for (const auto& m : markers) {
+@@ -3282,7 +3445,16 @@ SDL_AppResult SDL_AppIterate(void* appstate)
+         // only it; a fade's black over it hid the bar for the whole download.
+         app->cinematics->drawOverAll(app->renderer, app->camera.viewWidth, app->camera.viewHeight);
+     }
++    if (app->live && app->mapHeld) {
++        // (noxcore-arkos) The level still loading (holdMap: our character's art being made): "Loading..."
++        // stays up, as it was while the map loaded, not a black screen.
++        SDL_SetRenderDrawColor(app->renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
++        SDL_RenderClear(app->renderer);
++        drawLoading(*app);
++    }
++    markFrame(*app, 7);
+     endFrame(*app);
++    markFrame(*app, 8);
+ 
+     // A screenshot run: the shot saved, then a game is left (the viewer just ends).
+     if (shotReady && app->shotSequence > 1) {
+@@ -3353,6 +3525,10 @@ void SDL_AppQuit(void* appstate, SDL_AppResult /*result*/)
+         app->view3d.releaseGpu(); // (its depth pass's GPU objects: on the renderer's device, gone below)
+         app->bloom.reset();
+         app->shaders.reset(); // before the renderer and its GPU device go
++        app->crt.reset();     // (noxcore-arkos) its GL objects: on the renderer's context
++        app->glesBloom.reset();
++        app->colour.reset();
++        app->volumeOsd.reset(); // (noxcore-arkos) its thread stopped
+         if (app->renderer) {
+             SDL_DestroyRenderer(app->renderer);
+         }
+diff --git a/noxsdl/src/map_preload.cpp b/noxsdl/src/map_preload.cpp
+index 28e3bd5..d95ebc1 100644
+--- a/noxsdl/src/map_preload.cpp
++++ b/noxsdl/src/map_preload.cpp
+@@ -3,8 +3,12 @@
+ // those any map can need, kept for the session (SpriteCache::beginSession).
+ #include "map_view.hpp"
+ 
++#include <SDL3/SDL.h>
++#include <string_view>
++
+ #include "noxcore/map/objects.hpp"
+ #include "noxcore/map/xfer.hpp"
++#include "noxcore/things/field_guide.hpp"
+ #include "noxcore/things/object_class.hpp"
+ 
+ #include <algorithm>
+@@ -63,6 +67,29 @@ void drawImages(const TypeArt& art, const std::function<void(const nox::things::
+ 
+ } // namespace
+ 
++std::size_t MapView::makeFloorsAhead(SpriteCache& sprites) const
++{
++    std::size_t made = 0;
++    for (const auto& t : tiles_) {
++        if (t.look != 0) {
++            continue; // (a session's pending look: the editor's)
++        }
++        if (t.edges.empty()) {
++            if (const auto* ref = floorRef(t.floor, t.variant)) {
++                const std::int32_t index = sprites.indexOf(*ref);
++                if (index >= 0 && !sprites.cached(index)) {
++                    sprites.get(*ref);
++                    ++made;
++                }
++            }
++        } else if (!t.key.empty() && !sprites.cachedComposite(t.key)) {
++            edgedTile(t, sprites);
++            ++made;
++        }
++    }
++    return made;
++}
++
+ SpriteCache::MapImages MapView::preloadList(const nox::map::MapFile& map, ThingArt& art, SpriteCache& sprites,
+                                             std::string name) const
+ {
+@@ -197,6 +224,27 @@ SpriteCache::MapImages MapView::preloadList(const nox::map::MapFile& map, ThingA
+     return out;
+ }
+ 
++// (noxcore-arkos) The creatures a conjurer can summon (the field guide's 40), every animation: made as a
++// conjurer's map loads, so a summoning doesn't stall.
++SpriteCache::MapImages summonImages(ThingArt& art, SpriteCache& sprites)
++{
++    SpriteCache::MapImages out;
++    out.name = "summons";
++    std::set<std::int32_t> taken;
++    for (const std::string_view name : nox::things::kGuideNames) {
++        const TypeArt* a = art.get(std::string(name));
++        if (!a) {
++            continue;
++        }
++        drawImages(*a, [&](const nox::things::ImageRef& ref) {
++            if (const std::int32_t index = sprites.indexOf(ref); index >= 0 && taken.insert(index).second) {
++                out.images.push_back({index, false, false});
++            }
++        });
++    }
++    return out;
++}
++
+ SpriteCache::MapImages sessionImages(const nox::things::ThingDb& things, ThingArt& art, SpriteCache& sprites,
+                                      std::string* counts)
+ {
+@@ -215,8 +263,10 @@ SpriteCache::MapImages sessionImages(const nox::things::ThingDb& things, ThingAr
+     std::vector<SpriteCache::MapImages::Image> iconList;
+     std::vector<SpriteCache::MapImages::Image> namedList;
+     // (The loading screens, LS_*, are never drawn by noxsdl.)
++    // (noxcore-arkos) Without a pack: every image listed, for makeImagesAhead (app_settings.cpp).
++    const bool pack = sprites.usingPack();
+     const auto wanted = [&](std::int32_t index) {
+-        return index >= 0 && sprites.hdPackEntry(index) && !sprites.packName(index).starts_with("LS_");
++        return index >= 0 && (!pack || (sprites.hdPackEntry(index) && !sprites.packName(index).starts_with("LS_")));
+     };
+     const auto add = [&](std::vector<SpriteCache::MapImages::Image>& to, const nox::things::ImageRef& ref, bool tinted,
+                          std::size_t& count) {
+@@ -331,6 +381,22 @@ SpriteCache::MapImages sessionImages(const nox::things::ThingDb& things, ThingAr
+         }
+     }
+     // The interface: the pack's HD images nothing above names.
++    // (noxcore-arkos) Without a pack: every creature's art (every animation, each direction), not only
++    // the ones a map places - a conjurer's summons, a level's later arrivals.
++    std::vector<SpriteCache::MapImages::Image> creatureList;
++    std::size_t creatures = 0;
++    // (noxcore-arkos) NOX_PRELOAD=lite (the launcher, on a device with little memory): neither these nor
++    // the interface below are made ahead; each level still makes its own.
++    const char* preloadMode = SDL_getenv("NOX_PRELOAD");
++    const bool lite = preloadMode && std::string_view(preloadMode) == "lite";
++    if (!pack && !lite) {
++        for (const auto& def : things.things) {
++            const TypeArt* a = art.get(def.name);
++            if (a && (a->classes & oc::Monster) && !a->editorOnly) {
++                drawImages(*a, [&](const nox::things::ImageRef& ref) { add(creatureList, ref, false, creatures); });
++            }
++        }
++    }
+     std::vector<SpriteCache::MapImages::Image> uiList;
+     for (const std::int32_t index : sprites.hdImages()) {
+         if (!named.contains(index) && !taken.contains(index) && wanted(index)) {
+@@ -338,15 +404,41 @@ SpriteCache::MapImages sessionImages(const nox::things::ThingDb& things, ThingAr
+             ++ui;
+         }
+     }
++    if (!pack && !lite) {
++        // (noxcore-arkos) Without a pack the interface is video.bag's images nothing above names
++        // (inventory, spell book, map, HUD...), less the loading screens and the other big
++        // pictures (menus' screens, quest pictures: over 160 KB stored, each shown once).
++        const auto& bagImages = sprites.bag().images();
++        for (std::size_t i = 0; i < bagImages.size(); ++i) {
++            const auto index = static_cast<std::int32_t>(i);
++            const auto& img = bagImages[i];
++            if (named.contains(index) || taken.contains(index) || img.size16 > (160u << 10) ||
++                img.name.starts_with("LS_") || img.name.starts_with("ls_")) {
++                continue;
++            }
++            uiList.push_back({index, false, false});
++            ++ui;
++        }
++    }
+     const auto bySize = [&](std::vector<SpriteCache::MapImages::Image>& list) {
+         std::ranges::stable_sort(list, {}, [&](const SpriteCache::MapImages::Image& i) {
+             const auto* e = sprites.hdPackEntry(i.index);
+             return static_cast<std::size_t>(e->pixelWidth) * e->pixelHeight;
+         });
+     };
+-    bySize(namedList);
+-    bySize(uiList);
++    if (pack) { // (sizes from the pack's entries)
++        bySize(namedList);
++        bySize(uiList);
++    }
++    // (noxcore-arkos) Not creatureList any more: each map makes its own monsters (and a conjurer's
++    // summons: summonImages); every creature at the start took ~300 MB, and with the memory that short the
++    // kernel's reclaiming late-ran a frame now and then.
+     for (auto* list : {&playerList, &carriedList, &iconList, &namedList, &uiList}) {
++        // (noxcore-arkos) Without a pack the players' layered art (every class's armour and weapons
++        // in every frame: ~90 000 images, ~250 MB) isn't made ahead; the rest is.
++        if (!pack && list == &playerList) {
++            continue;
++        }
+         out.images.insert(out.images.end(), list->begin(), list->end());
+     }
+     if (counts) {
+diff --git a/noxsdl/src/map_view.hpp b/noxsdl/src/map_view.hpp
+index 09f0edd..4671a66 100644
+--- a/noxsdl/src/map_view.hpp
++++ b/noxsdl/src/map_view.hpp
+@@ -446,6 +446,10 @@ public:
+     /// server sends included.
+     SpriteCache::MapImages preloadList(const nox::map::MapFile& map, ThingArt& art, SpriteCache& sprites,
+                                        std::string name) const;
++    /// (noxcore-arkos) Every floor tile's image made now, as the map loads (without a pack): plain
++    /// floors and the composites of those with edges, instead of as each first scrolls into view.
++    /// Returns how many were made.
++    std::size_t makeFloorsAhead(SpriteCache& sprites) const;
+     /// The HD floor round `camera`'s view asked for from the sprite cache's workers, nothing
+     /// drawn (while the map is held back, so its first frame has them). Returns whether any in
+     /// view is still on its way.
+@@ -686,6 +690,8 @@ private:
+ /// icons, then the interface's art (the pack's HD images nothing in thing.bin names, smallest
+ /// first, the loading screens left out: noxsdl doesn't show them). `counts` (if given) gets how many
+ /// of each, for the log.
++/// (noxcore-arkos) The field guide's creatures (a conjurer's summons), every animation.
++SpriteCache::MapImages summonImages(ThingArt& art, SpriteCache& sprites);
+ SpriteCache::MapImages sessionImages(const nox::things::ThingDb& things, ThingArt& art, SpriteCache& sprites,
+                                      std::string* counts = nullptr);
+ 
+diff --git a/noxsdl/src/menus.cpp b/noxsdl/src/menus.cpp
+index 997edf0..6f2d66d 100644
+--- a/noxsdl/src/menus.cpp
++++ b/noxsdl/src/menus.cpp
+@@ -480,6 +480,21 @@ void Menus::enter(State s)
+         const std::string campaign = solo_ ? soloCampaignTitle() : std::string();
+         // (In the strip the places use: a solo screen has no places.)
+         addCampaignLine(def, campaign, kCharPlacesRect.x, kCharPlacesRect.y, kCharPlacesRect.w, kCharPlacesRect.h);
++        if (solo_) {
++            // (noxcore-arkos) As the in-game Load screen's (cinematics.cpp): the lists out
++            // over the hidden arrows' strip (504 / 505, 20 wide), so the selected line's bar and the
++            // controller's focus reach the black box's right edge (they stopped 24 pixels short).
++            constexpr int kWider = 24;
++            const auto widen = [](auto& self, nox::gui::WindowDef& d) -> void {
++                if (d.id == kCharLists || d.id == kCharName) {
++                    d.width += kWider;
++                }
++                for (auto& c : d.children) {
++                    self(self, c);
++                }
++            };
++            widen(widen, def);
++        }
+         if (!solo_) {
+             // (noxcpp: where the selected character was last played, above the lists; under the
+             // buttons, when the game is a mode's, the switch between every character and that
+diff --git a/noxsdl/src/options_window.cpp b/noxsdl/src/options_window.cpp
+index 5ed266b..128d373 100644
+--- a/noxsdl/src/options_window.cpp
++++ b/noxsdl/src/options_window.cpp
+@@ -52,7 +52,13 @@ constexpr std::int32_t kAdvancedTemplate = 2040; // Render GUI: the checkbox nox
+ constexpr std::int32_t kFrameRate = 2900, kBloom = 2901, kPerPixelLight = 2902, kSmoothEffects = 2903, kHdSpellFx = 2904,
+                        kHdImages = 2905, kMouseAccel = 2906, kKillFeed = 2907, kVsync = 2908, kExactMaths = 2909,
+                        kOriginalFonts = 2960, kUpdateCheck = 2961, kRecordGames = 2962, kColourBlind = 2963,
+-                       kSubtitles = 2964;
++                       kSubtitles = 2964, kCrt = 2965;
++// (noxcore-arkos) CRT Effect: a drop-down (Off, Subtle, Medium, Strong) on the More page, under Weather Effects.
++constexpr std::int32_t kCrtLabel = 2966, kCrtBox = 2967, kCrtItem = 2968;
++// (noxcore-arkos) Battery Saver (30 FPS): a switch in Win Mouse Accel's place (a Windows mouse setting).
++constexpr std::int32_t kBatterySaver = 2972;
++constexpr std::array<nox::l10n::Key, 4> kCrtNames{NOX_TRK("options.crt.off", "Off"), NOX_TRK("options.crt.subtle", "Subtle"),
++                                                  NOX_TRK("options.crt.medium", "Medium"), NOX_TRK("options.crt.strong", "Strong")};
+ /// Those switches in the order they're stacked: their label (not a string-table id) and the
+ /// Extras field each turns on and off.
+ using Extras = OptionsWindow::Extras;
+@@ -61,19 +67,19 @@ struct Switch {
+     nox::l10n::Key label;
+     bool Extras::*field;
+ };
+-constexpr std::array<Switch, 15> kSwitches{{
++constexpr std::array<Switch, 14> kSwitches{{
+     {kFrameRate, NOX_TRK("options.switch.frame_rate", "Frame Rate"), &Extras::frameRate},
+     {kBloom, NOX_TRK("options.switch.bloom", "Bloom"), &Extras::bloom},
+     {kPerPixelLight, NOX_TRK("options.switch.pixel_light", "Pixel Light"), &Extras::perPixelLight},
+     {kSmoothEffects, NOX_TRK("options.switch.smooth_fx", "Smooth Spell FX"), &Extras::smoothEffects},
+-    {kHdSpellFx, NOX_TRK("options.switch.hd_spell_fx", "HD FX"), &Extras::hdSpellFx},
++    // (noxcore-arkos) Softer Reds in HD FX's place (Vulkan only: always greyed on a handheld's OpenGL ES).
++    {kHdSpellFx, NOX_TRK("options.switch.softer_reds", "Softer Reds"), &Extras::softerReds},
+     {kHdImages, NOX_TRK("options.switch.hd_images", "Use HD Images"), &Extras::hdImages},
+     {kKillFeed, NOX_TRK("options.switch.kill_feed", "Kill Feed"), &Extras::killFeed},
+-    {kMouseAccel, NOX_TRK("options.switch.mouse_accel", "Win Mouse Accel"), &Extras::mouseAccel},
++    {kBatterySaver, NOX_TRK("options.switch.battery_saver", "Battery Saver (30 FPS)"), &Extras::batterySaver},
+     {kVsync, NOX_TRK("options.switch.vsync", "VSync"), &Extras::vsync},
+     {kExactMaths, NOX_TRK("options.switch.exact_maths", "Exact Original Maths"), &Extras::exactMaths},
+     {kOriginalFonts, NOX_TRK("options.switch.original_fonts", "Original Style Fonts"), &Extras::originalFonts},
+-    {kUpdateCheck, NOX_TRK("options.switch.update_check", "Check for Updates"), &Extras::updateCheck},
+     {kRecordGames, NOX_TRK("options.switch.record_games", "Record Games"), &Extras::recordGames},
+     {kColourBlind, NOX_TRK("options.switch.colour_blind", "Colour-Blind Colours"), &Extras::colourBlind},
+     {kSubtitles, NOX_TRK("options.switch.subtitles", "Subtitles"), &Extras::subtitles},
+@@ -114,7 +120,7 @@ constexpr int kPageTop = 3 + kTabHeight + 2; // the pages' first row, under the
+ int pageOf(std::int32_t id)
+ {
+     return id == 2012 || id == 2016 || id == kAdvancedTemplate || id == kFrameRate || id == kHdSpellFx || id == kExactMaths ||
+-                   id == kOriginalFonts || id == kUpdateCheck || id == kRecordGames || id == kWeatherLabel || id == kWeatherBox ||
++                   id == kOriginalFonts || id == kCrtLabel || id == kCrtBox || id == kRecordGames || id == kWeatherLabel || id == kWeatherBox ||
+                    id == kColourBlind || id == kSubtitles || id == kInterfaceLabel || id == kInterfaceSlider || id == kTextLabel ||
+                    id == kTextSlider
+                ? 1
+@@ -175,7 +181,8 @@ std::string_view extraTooltip(std::int32_t id)
+                       "The frame rate and frame time in the top right\n(with Smooth Motion, its delay too).");
+     case kBloom:
+         return NOX_TR("options.tip.bloom",
+-                      "A soft glow round bright effects and lights.\n+ Spells and fire look brighter.\n- A little more work for the graphics card.");
++                      "A soft glow round bright effects and lights.\n+ Spells and fire look brighter.\n- More work for the graphics card: on a handheld it steps\n"
++                      "  aside for a moment when a scene is too busy for it.");
+     case kPerPixelLight:
+         return NOX_TR("options.tip.pixel_light",
+                       "Lights shade every pixel, smoothly.\n+ Smooth lighting with no blocky edges.\n- Off: the original's coarser light grid.");
+@@ -187,7 +194,13 @@ std::string_view extraTooltip(std::int32_t id)
+                       "- Off: the original's pixel shapes.\n"
+                       "The poison cloud and Force Field are HD FX\n"
+                       "(on the More page).");
+-    case kHdSpellFx:
++    case kHdSpellFx: // (noxcore-arkos) Softer Reds in its place
++        return NOX_TR("options.tip.softer_reds",
++                      "Softer Reds: strongly red colours - blood, the health tube,\n"
++                      "red robes - a little darker; the rest as it is. A handheld's\n"
++                      "screen shows the game's reds more vividly than a monitor.\n"
++                      "(shaders/colour.glslp holds how much.)");
++    case 0x7FFFFFF0:
+         return NOX_TR("options.tip.hd_spell_fx",
+                       "Spells drawn anew in place of the original's sprites:\n"
+                       "the poison cloud as soft billowing clouds and Force Field\n"
+@@ -261,6 +274,11 @@ std::string_view extraTooltip(std::int32_t id)
+     case kKillFeed:
+         return NOX_TR("options.tip.kill_feed",
+                       "Who killed whom and with what, centred at the top of the\nscreen for a few seconds, as the original shows it.\nOff: in the console only.");
++    case kBatterySaver:
++        return NOX_TR("options.tip.battery_saver",
++                      "Battery Saver: 30 frames a second, each shown for two of the screen's refreshes\n"
++                      "(the game itself runs at 30). Less drawing; on the RG353V also lower clocks from\n"
++                      "the next start. Off: 60 frames a second.");
+     case kMouseAccel:
+         return NOX_TR("options.tip.mouse_accel",
+                       "Windows' pointer speed and acceleration (Enhance Pointer\n"
+@@ -289,6 +307,15 @@ std::string_view extraTooltip(std::int32_t id)
+                       "The game's text in Nox-style fonts: the original's letters,\n"
+                       "drawn smooth with Use HD Images.\n"
+                       "Off: Caudex, a book face, with Noto Sans for what it lacks.");
++    case kCrtLabel:
++    case kCrtBox:
++    case kCrtItem:
++    case kCrtItem + 1:
++    case kCrtItem + 2:
++    case kCrtItem + 3:
++        return NOX_TR("options.tip.crt", "CRT Effect: the picture through a RetroArch CRT shader\n"
++                                         "(shaders/crt.glslp beside NoX Core): the scanlines and mask\n"
++                                         "of an old screen: Subtle, Medium or Strong. A little GPU time.");
+     case kUpdateCheck:
+         return NOX_TR("options.tip.update_check",
+                       "At start, asks the NoX Core site whether a newer release\n"
+@@ -409,12 +436,13 @@ void OptionsWindow::setSizeTexts()
+ }
+ 
+ // The drop-downs: their label, button and first choice's ids, their names, and the Extras field.
+-const std::array<OptionsWindow::DropDown, 3>& OptionsWindow::drops()
++const std::array<OptionsWindow::DropDown, 4>& OptionsWindow::drops()
+ {
+-    static const std::array<DropDown, 3> kDrops{{
++    static const std::array<DropDown, 4> kDrops{{
+         {kSmoothLabel, kSmoothBox, kSmoothItem, kSmoothNames, &Extras::smoothing},
+         {kDisplayLabel, kDisplayBox, kDisplayItem, kDisplayNames, &Extras::display},
+         {kWeatherLabel, kWeatherBox, kWeatherItem, kWeatherNames, &Extras::weather},
++        {kCrtLabel, kCrtBox, kCrtItem, kCrtNames, &Extras::crt}, // (noxcore-arkos)
+     }};
+     return kDrops;
+ }
+@@ -760,7 +788,8 @@ void OptionsWindow::open(const nox::config::Config& config, bool inGame, const E
+     }
+     for (const auto& [id, label] : {std::pair{kSmoothLabel, NOX_TRC("options.label.smoothing", "Smoothing")},
+                                     std::pair{kDisplayLabel, NOX_TRC("options.label.display", "Display")},
+-                                    std::pair{kWeatherLabel, NOX_TRC("options.label.weather", "Weather Effects")}}) {
++                                    std::pair{kWeatherLabel, NOX_TRC("options.label.weather", "Weather Effects")},
++                                    std::pair{kCrtLabel, NOX_TRC("options.label.crt", "CRT Effect")}}) {
+         if (gui::Window* w = advanced_->find(id)) {
+             w->text = label;
+         }
+@@ -768,7 +797,7 @@ void OptionsWindow::open(const nox::config::Config& config, bool inGame, const E
+     // ((noxcpp) The labels beside a list or slider, on both pages, one line each in the small font
+     // alike, whatever their lengths: none falls to the small font by its length while the one
+     // beside it stays large.)
+-    for (const std::int32_t id : {kSmoothLabel, kDisplayLabel, kWeatherLabel, kMouseLabel, kInterfaceLabel, kTextLabel}) {
++    for (const std::int32_t id : {kSmoothLabel, kDisplayLabel, kWeatherLabel, kCrtLabel, kMouseLabel, kInterfaceLabel, kTextLabel}) {
+         if (gui::Window* w = advanced_->find(id)) {
+             w->oneLine = true;
+             w->largeFont = false;
+@@ -875,9 +904,10 @@ void OptionsWindow::open(const nox::config::Config& config, bool inGame, const E
+     }
+     setSizeTexts();
+     setExtraEnabled(kHdImages, extras_.hdAvailable); // greyed without an image pack
+-    setExtraEnabled(kUpdateCheck, extras_.updateLocation); // (noxcpp) greyed without updateloc.txt
+-    for (const auto id : {kBloom, kPerPixelLight, kSmoothEffects, kHdSpellFx, kWeatherBox}) {
+-        if (!extras_.gpu) {
++    setExtraEnabled(kCrtBox, extras_.crtAvailable); // (noxcore-arkos) greyed without shaders/crt.glslp
++    setExtraEnabled(kHdSpellFx, extras_.colourAvailable); // (noxcore-arkos) Softer Reds: greyed without shaders/colour.glslp
++    for (const auto id : {kBloom, kPerPixelLight, kSmoothEffects, kWeatherBox}) {
++        if (!extras_.gpu && !(id == kBloom && extras_.glesBloomAvailable)) { // ((noxcore-arkos) Bloom: shaders/bloom.glslp)
+             setExtraEnabled(id, false); // they need the GPU renderer's shaders (off with --no-gpu)
+         }
+     }
+@@ -1072,9 +1102,9 @@ bool OptionsWindow::onMessage(int message, gui::Window& from)
+         inAdvanced = inAdvanced || w == advanced_;
+     }
+     if (message == gui::Hover) {
+-        if (inAdvanced || !inGame_) {
+-            gui_.resources().sound(0x398);
+-        }
++        // (noxcore-arkos) In a game too (the game's own had none there): with a controller the focus moving
++        // was silent.
++        gui_.resources().sound(0x398);
+         return false;
+     }
+     if (message != gui::Clicked) {
+diff --git a/noxsdl/src/options_window.hpp b/noxsdl/src/options_window.hpp
+index 9fe66a4..7e65284 100644
+--- a/noxsdl/src/options_window.hpp
++++ b/noxsdl/src/options_window.hpp
+@@ -106,6 +106,14 @@ public:
+         /// (updater.hpp), on by default; greyed without updateLocation (a package's updateloc.txt).
+         bool updateCheck = true;
+         bool updateLocation = false;
++        /// (noxcore-arkos) CRT Effect: the frame through shaders/crt.glslp (a RetroArch preset) on the
++        /// GLES2 renderer; greyed without it (crtAvailable). In Check for Updates' place on the panel.
++        bool batterySaver = false; ///< (noxcore-arkos) 30 FPS (frame.cpp's present)
++        bool softerReds = false; ///< (noxcore-arkos) strong reds a little darker (shaders/colour.glslp)
++        bool colourAvailable = false; ///< (noxcore-arkos) shaders/colour.glslp loaded
++        int crt = 0; ///< 0 off, 1 subtle, 2 medium, 3 strong (the shader's strength: CrtShader::setStrength)
++        bool crtAvailable = false;
++        bool glesBloomAvailable = false; ///< (noxcore-arkos) Bloom through shaders/bloom.glslp without the GPU renderer
+         /// (noxcpp) Record Games (replay_file.hpp): every game played recorded into the replays
+         /// folder; off unless set.
+         bool recordGames = false;
+@@ -217,8 +225,8 @@ private:
+         std::span<const nox::l10n::Key> names;
+         int Extras::*value;
+     };
+-    /// The drop-downs, Smoothing, Display, then Weather Effects (on the More page).
+-    static const std::array<DropDown, 3>& drops();
++    /// The drop-downs, Smoothing, Display, then Weather Effects and (noxcore-arkos) CRT Effect (on the More page).
++    static const std::array<DropDown, 4>& drops();
+     /// A drop-down's choices shown under it, or not; its button's text.
+     void showDrop(const DropDown& d, bool open);
+     void setDropText(const DropDown& d);
+diff --git a/noxsdl/src/pad/pad_game.cpp b/noxsdl/src/pad/pad_game.cpp
+index e7864b5..aaa967d 100644
+--- a/noxsdl/src/pad/pad_game.cpp
++++ b/noxsdl/src/pad/pad_game.cpp
+@@ -285,7 +285,12 @@ std::optional<pad::PadEdge> padEventFirst(App& app, SDL_Event& event)
+     // A menu, or a window that owns Escape (chat, the console), has the input: MenuBack's button is
+     // Escape there (each screen's own Escape; marked as the pad's: gui::padEscape); the D-pad, the
+     // other menu actions go on as the menus' nav events (padMenuInput, pad_menu.cpp).
+-    if (edge->down && padHasMenus(app) && app.padRouter.menuActions(edge->button).has(PadAction::MenuBack)) {
++    // (noxcore-arkos) The screens a button only skips - the logo movies, the legal screen, a chapter's
++    // picture - take MenuAccept's button (A) as Escape too: only B (MenuBack) did, which confused.
++    const bool skipScreen = (app.movie && app.movie->active()) || app.legal || (app.cinematics && app.cinematics->scrollOnly());
++    const auto menuActions = app.padRouter.menuActions(edge->button);
++    if (edge->down && (padHasMenus(app) || skipScreen) &&
++        (menuActions.has(PadAction::MenuBack) || (skipScreen && menuActions.has(PadAction::MenuAccept)))) {
+         app.padEscapes |= bit;
+         event = keyEvent(SDLK_ESCAPE, SDL_SCANCODE_ESCAPE, true);
+         event.key.which = gui::kPadKeyboard;
+diff --git a/noxsdl/src/pad/pad_glyphs.cpp b/noxsdl/src/pad/pad_glyphs.cpp
+index 571f637..503e798 100644
+--- a/noxsdl/src/pad/pad_glyphs.cpp
++++ b/noxsdl/src/pad/pad_glyphs.cpp
+@@ -135,7 +135,11 @@ void centredText(Font* font, const std::string& text, float cx, float cy, int si
+     const float w = font->measure(text, size);
+     const auto [top, bottom] = font->inkSpan(text, size);
+     const float middle = bottom > top ? (top + bottom) / 2 : font->lineHeight(size) / 2;
+-    font->draw(text, std::round(cx - w / 2), std::round(cy - middle), size, byte(c));
++    // (noxcore-arkos) Across by the ink too: the advance's side bearings put a lone letter off
++    // the disc's middle.
++    const auto [left, right] = font->inkSpanX(text, size);
++    const float across = right > left ? (left + right) / 2 : w / 2;
++    font->draw(text, std::round(cx - across), std::round(cy - middle), size, byte(c));
+ }
+ 
+ float boxWidth(Font* font, const ButtonLabel& l, float h)
+@@ -268,33 +272,88 @@ float drawGlyph(SDL_Renderer* r, Font* font, const ButtonLabel& l, float x, floa
+         shape::fill(r, pts, ink.fill);
+         shape::stroke(r, pts, edge, ink.ink);
+     };
++    // (noxcore-arkos) A PlayStation button: black, a light rim; its symbol's colour at the prompt's alpha.
++    const auto psInk = [&](SDL_FColor c) {
++        c.a *= ink.ink.a;
++        return c;
++    };
++    const auto psDisc = [&] {
++        shape::circlePoints(pts, cx, cy, h / 2 - edge / 2);
++        shape::fill(r, pts, SDL_FColor{0.06f, 0.06f, 0.07f, 0.95f * ink.ink.a});
++        shape::stroke(r, pts, edge, SDL_FColor{0.75f, 0.75f, 0.78f, 0.9f * ink.ink.a});
++    };
+     switch (l.glyph) {
+-    case Glyph::Round:
+-        disc();
+-        centredText(font, l.text, cx, cy, textSize(h, 0.62f), ink.ink);
++    case Glyph::Round: {
++        // (noxcore-arkos) A B X Y in the Anbernic handhelds' own colours (A red, B yellow, X blue,
++        // Y green): a solid disc, a dark rim to stand out on any ground, the letter white (dark on
++        // yellow). The prompt's own alpha kept (dimmed prompts stay dimmed).
++        const auto coloured = [&](SDL_FColor face, SDL_FColor letter) {
++            const float a = ink.ink.a;
++            face.a *= a;
++            letter.a *= a;
++            // A thin light ring outside a dark rim: the button stands out on any ground.
++            // (B's letter sits half a pixel left of its middle, and text only goes on whole pixels:
++            // its disc moves the half pixel instead - shapes can, their edges blended.)
++            const float dx = l.text == "B" ? -0.5f : 0.0f;
++            shape::circlePoints(pts, cx + dx, cy, h / 2 - edge / 2);
++            shape::fill(r, pts, face);
++            shape::stroke(r, pts, edge, SDL_FColor{0.05f, 0.05f, 0.05f, 0.9f * a});
++            shape::circlePoints(pts, cx + dx, cy, h / 2 + edge * 0.35f);
++            shape::stroke(r, pts, std::max(1.0f, edge * 0.6f), SDL_FColor{0.92f, 0.92f, 0.92f, 0.75f * a});
++            // The letter with a one-pixel outline in the other tone (dark round white, light round dark).
++            const int size = textSize(h, 0.66f);
++            const float nudge = 0.0f;
++            // (A dark letter - B's on yellow - keeps no halo: a light one washed the button out.)
++            const bool darkLetter = letter.r + letter.g + letter.b < 1.5f;
++            if (!darkLetter) {
++                const SDL_FColor outline{0, 0, 0, 0.85f * a};
++                for (const auto& [ox, oy] : {std::pair{-1.0f, 0.0f}, {1.0f, 0.0f}, {0.0f, -1.0f}, {0.0f, 1.0f},
++                                             {-1.0f, -1.0f}, {1.0f, -1.0f}, {-1.0f, 1.0f}, {1.0f, 1.0f}}) {
++                    centredText(font, l.text, cx + nudge + ox, cy + oy, size, outline);
++                }
++            }
++            centredText(font, l.text, cx + nudge, cy, size, letter);
++        };
++        constexpr SDL_FColor white{1, 1, 1, 1}, dark{0.08f, 0.08f, 0.08f, 1};
++        if (l.text == "A") {
++            coloured({0.84f, 0.04f, 0.04f, 1}, white); // (a pure, deep red: a whiter one read as pink)
++        } else if (l.text == "B") {
++            coloured({0.97f, 0.74f, 0.04f, 1}, dark); // (a deep, saturated yellow)
++        } else if (l.text == "X") {
++            coloured({0.16f, 0.42f, 0.94f, 1}, white);
++        } else if (l.text == "Y") {
++            coloured({0.06f, 0.46f, 0.16f, 1}, white); // (a deeper green: the white Y reads on it)
++        } else {
++            disc();
++            centredText(font, l.text, cx, cy, textSize(h, 0.62f), ink.ink);
++        }
+         break;
++    }
++    // (noxcore-arkos) A PlayStation pad's symbols in their own colours (cross blue, circle red,
++    // square pink, triangle green) on a black button with a light rim, as on the pad.
+     case Glyph::Cross: {
+-        disc();
++        psDisc();
+         const float a = h * 0.2f;
+-        shape::line(r, {cx - a, cy - a}, {cx + a, cy + a}, edge * 1.2f, ink.ink);
+-        shape::line(r, {cx - a, cy + a}, {cx + a, cy - a}, edge * 1.2f, ink.ink);
++        const SDL_FColor c = psInk({0.45f, 0.62f, 1.0f, 1});
++        shape::line(r, {cx - a, cy - a}, {cx + a, cy + a}, edge * 1.5f, c);
++        shape::line(r, {cx - a, cy + a}, {cx + a, cy - a}, edge * 1.5f, c);
+         break;
+     }
+     case Glyph::Circle:
+-        disc();
++        psDisc();
+         shape::circlePoints(pts, cx, cy, h * 0.22f);
+-        shape::stroke(r, pts, edge * 1.2f, ink.ink);
++        shape::stroke(r, pts, edge * 1.5f, psInk({1.0f, 0.35f, 0.38f, 1}));
+         break;
+     case Glyph::Square:
+-        disc();
+-        shape::roundBoxPoints(pts, cx - h * 0.2f, cy - h * 0.2f, h * 0.4f, h * 0.4f, 0);
+-        shape::stroke(r, pts, edge * 1.2f, ink.ink);
++        psDisc();
++        shape::roundBoxPoints(pts, cx - h * 0.19f, cy - h * 0.19f, h * 0.38f, h * 0.38f, 0);
++        shape::stroke(r, pts, edge * 1.5f, psInk({1.0f, 0.52f, 0.82f, 1}));
+         break;
+     case Glyph::Triangle: {
+-        disc();
++        psDisc();
+         const float t = h * 0.25f;
+         const std::array<SDL_FPoint, 3> tri{{{cx, cy - t}, {cx + t * 0.866f, cy + t * 0.5f}, {cx - t * 0.866f, cy + t * 0.5f}}};
+-        shape::stroke(r, tri, edge * 1.2f, ink.ink);
++        shape::stroke(r, tri, edge * 1.5f, psInk({0.25f, 0.88f, 0.70f, 1}));
+         break;
+     }
+     case Glyph::Place: {
+@@ -316,19 +375,38 @@ float drawGlyph(SDL_Renderer* r, Font* font, const ButtonLabel& l, float x, floa
+     case Glyph::Dpad: {
+         // The cross on a disc as the face buttons' (so it reads as a button on any art, never as
+         // a lone blob), the arm meant in the ink.
+-        disc();
+-        const float half = h * 0.36f, a = h * 0.26f;
+-        shape::roundBoxPoints(pts, cx - a / 2, cy - half, a, 2 * half, a * 0.2f);
+-        shape::fill(r, pts, ink.dim);
+-        shape::roundBoxPoints(pts, cx - half, cy - a / 2, 2 * half, a, a * 0.2f);
+-        shape::fill(r, pts, ink.dim);
++        // (noxcore-arkos) A real D-pad: the plus shape alone (no disc), a dark rim round it, the
++        // arm meant lit gold with an arrow pointing its way - readable at a handheld's sizes.
++        const float a = h * 0.36f;        // an arm's width
++        const float half = h * 0.5f - 1;  // centre to an arm's end
++        const float rim = std::max(1.0f, h * 0.08f);
++        const float round = a * 0.18f;
++        const SDL_FColor rimInk{0.02f, 0.02f, 0.02f, 0.9f * ink.ink.a};
++        const SDL_FColor padInk{0.36f, 0.35f, 0.34f, ink.ink.a};
++        const SDL_FColor armInk{1.0f, 0.78f, 0.18f, ink.ink.a};
++        const SDL_FColor arrowInk{0.10f, 0.07f, 0.02f, ink.ink.a};
++        const auto plus = [&](float grow, SDL_FColor c) {
++            shape::roundBoxPoints(pts, cx - a / 2 - grow, cy - half - grow, a + 2 * grow, 2 * (half + grow), round + grow);
++            shape::fill(r, pts, c);
++            shape::roundBoxPoints(pts, cx - half - grow, cy - a / 2 - grow, 2 * (half + grow), a + 2 * grow, round + grow);
++            shape::fill(r, pts, c);
++        };
++        plus(rim, rimInk);
++        plus(0, padInk);
++        // The arm meant, from the middle out, and its arrow.
++        float ax = 0, ay = 0; // the way it points
+         switch (l.button) {
+-        case PadButton::DpadUp: shape::roundBoxPoints(pts, cx - a / 2, cy - half, a, half - a / 2, a * 0.2f); break;
+-        case PadButton::DpadDown: shape::roundBoxPoints(pts, cx - a / 2, cy + a / 2, a, half - a / 2, a * 0.2f); break;
+-        case PadButton::DpadLeft: shape::roundBoxPoints(pts, cx - half, cy - a / 2, half - a / 2, a, a * 0.2f); break;
+-        default: shape::roundBoxPoints(pts, cx + a / 2, cy - a / 2, half - a / 2, a, a * 0.2f); break;
++        case PadButton::DpadUp: shape::roundBoxPoints(pts, cx - a / 2, cy - half, a, half, round); ay = -1; break;
++        case PadButton::DpadDown: shape::roundBoxPoints(pts, cx - a / 2, cy, a, half, round); ay = 1; break;
++        case PadButton::DpadLeft: shape::roundBoxPoints(pts, cx - half, cy - a / 2, half, a, round); ax = -1; break;
++        default: shape::roundBoxPoints(pts, cx, cy - a / 2, half, a, round); ax = 1; break;
+         }
+-        shape::fill(r, pts, ink.ink);
++        shape::fill(r, pts, armInk);
++        const float tipAt = half * 0.72f, baseAt = half * 0.28f, wing = a * 0.32f;
++        const SDL_FPoint tip{cx + ax * tipAt, cy + ay * tipAt};
++        const SDL_FPoint base{cx + ax * baseAt, cy + ay * baseAt};
++        const std::array<SDL_FPoint, 3> arrow{{tip, {base.x - ay * wing, base.y - ax * wing}, {base.x + ay * wing, base.y + ax * wing}}};
++        shape::fill(r, arrow, arrowInk);
+         break;
+     }
+     case Glyph::Box:
+diff --git a/noxsdl/src/pad/pad_labels.cpp b/noxsdl/src/pad/pad_labels.cpp
+index 3d3bbd5..b91f993 100644
+--- a/noxsdl/src/pad/pad_labels.cpp
++++ b/noxsdl/src/pad/pad_labels.cpp
+@@ -21,13 +21,15 @@ std::string_view otherText(PadButton b, LabelFamily f)
+         }
+     };
+     switch (b) {
+-    case B::LeftShoulder: return pick("LB", "LB", "L1", "L");
+-    case B::RightShoulder: return pick("RB", "RB", "R1", "R");
+-    case B::LeftTrigger: return pick("LT", "LT", "L2", "ZL");
+-    case B::RightTrigger: return pick("RT", "RT", "R2", "ZR");
++    // (noxcore-arkos) Generic: a handheld's own names (L1 L2 R1 R2, Select, Start), as printed on the
++    // RG353V and its kind; SDL's standard pad (theirs) gets this family (labelFamily).
++    case B::LeftShoulder: return pick("L1", "LB", "L1", "L");
++    case B::RightShoulder: return pick("R1", "RB", "R1", "R");
++    case B::LeftTrigger: return pick("L2", "LT", "L2", "ZL");
++    case B::RightTrigger: return pick("R2", "RT", "R2", "ZR");
+     case B::LeftStick: return pick("L3", "LS", "L3", "LS");
+     case B::RightStick: return pick("R3", "RS", "R3", "RS");
+-    case B::View: return pick("View", "View", "Share", "-");
++    case B::View: return pick("Select", "View", "Share", "-");
+     case B::Start: return pick("Start", "Menu", "Options", "+");
+     case B::Guide: return pick("Guide", "Guide", "Guide", "Home");
+     case B::Misc: return pick("Misc", "Share", "Mic", "Capture");
+@@ -73,7 +75,9 @@ LabelFamily labelFamily(PromptStyle style, SDL_GamepadType type, bool connected)
+     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return LabelFamily::Switch;
+-    case SDL_GAMEPAD_TYPE_STANDARD: return LabelFamily::Xbox; // (SDL's standard pad: A B X Y, LB LT)
++    // (noxcore-arkos) SDL's standard pad - the handhelds' built-in ones, mapped by their printed
++    // letters - gets the handheld names (Generic: L1 L2, Select) with A B X Y.
++    case SDL_GAMEPAD_TYPE_STANDARD: return LabelFamily::Generic;
+     default: return LabelFamily::Generic;
+     }
+ }
+@@ -98,6 +102,7 @@ SDL_GamepadButtonLabel familyFaceLabel(LabelFamily family, PadButton b)
+         return b == B::South ? south : b == B::East ? east : b == B::West ? west : north;
+     };
+     switch (family) {
++    case LabelFamily::Generic: // (noxcore-arkos: A B X Y, as the handhelds' are mapped)
+     case LabelFamily::Xbox:
+         return at(SDL_GAMEPAD_BUTTON_LABEL_A, SDL_GAMEPAD_BUTTON_LABEL_B, SDL_GAMEPAD_BUTTON_LABEL_X, SDL_GAMEPAD_BUTTON_LABEL_Y);
+     case LabelFamily::PlayStation:
+diff --git a/noxsdl/src/player_art.cpp b/noxsdl/src/player_art.cpp
+index caba622..5b45129 100644
+--- a/noxsdl/src/player_art.cpp
++++ b/noxsdl/src/player_art.cpp
+@@ -138,6 +138,42 @@ std::vector<PlayerLayer> playerLayers(const nox::things::DrawSpec& draw, const P
+     return out;
+ }
+ 
++std::vector<std::pair<nox::things::ImageRef, SpriteCache::Materials>> playerLookImages(
++    const nox::things::DrawSpec& draw, const PlayerLook& look, const nox::client::PlayerEntry* player,
++    const nox::things::ModifierDb& modifiers)
++{
++    // Every state, facing and frame drawn as the game draws it (playerLayers, layerMaterials): a layer
++    // without colours of its own takes the ones of the layer under it, and the order changes with the
++    // facing - so the colours each layer is drawn in come from its whole stack, as here.
++    std::vector<std::pair<nox::things::ImageRef, SpriteCache::Materials>> out;
++    std::vector<std::uint8_t> states{kIdle, kWalk, kRun, kSneak};
++    for (std::size_t s = 0; s < draw.playerStates.size() && s < 256; ++s) {
++        if (s != kIdle && s != kWalk && s != kRun && s != kSneak) {
++            states.push_back(static_cast<std::uint8_t>(s));
++        }
++    }
++    for (const std::uint8_t s : states) {
++        if (s >= draw.playerStates.size() || !draw.playerStates[s] || draw.playerStates[s]->frames == 0) {
++            continue;
++        }
++        const std::size_t frames = draw.playerStates[s]->frames;
++        for (const std::uint8_t dir : {0, 1, 2, 3, 5, 6, 7, 8}) { // (the AnimDirs: a 3 x 3 grid, 4 its centre)
++            for (std::size_t f = 0; f < frames; ++f) {
++                Pose pose;
++                pose.direction = dir;
++                pose.animState = s;
++                pose.share = (static_cast<float>(f) + 0.5f) / static_cast<float>(frames);
++                const auto layers = playerLayers(draw, pose, look);
++                const auto colours = layerMaterials(layers, player, modifiers);
++                for (std::size_t i = 0; i < layers.size(); ++i) {
++                    out.emplace_back(layers[i].image, colours[i]);
++                }
++            }
++        }
++    }
++    return out;
++}
++
+ SpriteCache::Materials playerMaterials(const std::array<std::uint8_t, 15>& colors)
+ {
+     const auto rgb = [&](std::size_t i) {
+diff --git a/noxsdl/src/player_art.hpp b/noxsdl/src/player_art.hpp
+index 1bcf4d3..dc98a9d 100644
+--- a/noxsdl/src/player_art.hpp
++++ b/noxsdl/src/player_art.hpp
+@@ -52,6 +52,7 @@
+ #include <optional>
+ #include <span>
+ #include <string_view>
++#include <utility>
+ #include <vector>
+ 
+ namespace noxsdl {
+@@ -82,6 +83,13 @@ struct PlayerLook {
+ /// The layers to draw, back to front, for a player in `pose`.
+ std::vector<PlayerLayer> playerLayers(const nox::things::DrawSpec& draw, const Pose& pose, const PlayerLook& look);
+ 
++/// (noxcore-arkos) Every layer image a player wearing `look` can draw, in any state, facing and
++/// frame, with the colours each is drawn in (no enchantment tints): idle, walk, run and sneak first.
++/// For making them ahead (main.cpp) instead of as each is first drawn.
++std::vector<std::pair<nox::things::ImageRef, SpriteCache::Materials>> playerLookImages(
++    const nox::things::DrawSpec& draw, const PlayerLook& look, const nox::client::PlayerEntry* player,
++    const nox::things::ModifierDb& modifiers);
++
+ /// Material colours for a player's body from their 5 RGB colours (PlayerEntry::colors).
+ SpriteCache::Materials playerMaterials(const std::array<std::uint8_t, 15>& colors);
+ 
+diff --git a/noxsdl/src/quickbar.cpp b/noxsdl/src/quickbar.cpp
+index b41770a..fbec06f 100644
+--- a/noxsdl/src/quickbar.cpp
++++ b/noxsdl/src/quickbar.cpp
+@@ -824,7 +824,12 @@ void stepFlight(App& app)
+         const float dx = b.x - a.x, dy = b.y - a.y, len = std::max(0.001f, std::hypot(dx, dy));
+         f.step = {dx / len * speed, dy / len * speed};
+     }
+-    for (int n = 0; n < 2; ++n) {
++    // (noxcore-arkos) Two trail sparks a step, as the game's: one here, the other halfway to the next step
++    // (drawFlight) - at 60 FPS one appears every drawn frame instead of two every other frame. Not drawn
++    // halfway (30 FPS): both here.
++    const int now = f.halfSparked ? 1 : 2;
++    f.halfSparked = false;
++    for (int n = 0; n < now; ++n) {
+         const int timer = p.rand(2, 4);
+         const int size = p.rand(1, 2);
+         const int y = static_cast<int>(f.pos.y) + p.rand(0, 0x1E);
+@@ -862,8 +867,24 @@ void drawFlight(App& app)
+         return;
+     }
+     const float s = Hud::scale(app.camera.viewWidth, app.camera.viewHeight);
+-    const SDL_FRect dst{(app.flight->pos.x + sp->offsetX) * s, (app.flight->pos.y + sp->offsetY) * s, sp->width * s,
+-                        sp->height * s};
++    // (noxcore-arkos) Stepped at 30 a second (stepFlight, by clockFrame): drawn as far along its step as the
++    // clock is past it, so at 60 FPS it glides instead of moving every other frame.
++    // (From the clock frame it was last stepped on, flightFrame: measured from the clock's own last frame, a frame
++    // whose step came just before the clock turned over was drawn a step back - a double image.)
++    const double clock = static_cast<double>(SDL_GetTicksNS()) * 30.0 / 1e9;
++    const float between = app.flight->burst ? static_cast<float>(std::clamp(clock - static_cast<double>(app.flightFrame), 0.0, 1.0)) : 0.0f;
++    const float fx = app.flight->pos.x + app.flight->step.x * between;
++    const float fy = app.flight->pos.y + app.flight->step.y * between;
++    if (app.flight->burst && between >= 0.5f && !app.flight->halfSparked && app.book) {
++        // The step's second trail spark, halfway (stepFlight threw the first).
++        auto& p = app.book->particles;
++        const int timer = p.rand(2, 4);
++        const int size = p.rand(1, 2);
++        p.add(app.flight->ability ? 3 : 0, static_cast<int>(fx) + p.rand(0, 0x1E), static_cast<int>(fy) + p.rand(0, 0x1E), 0, 0, 0,
++              size, timer, 1, true);
++        app.flight->halfSparked = true;
++    }
++    const SDL_FRect dst{(fx + sp->offsetX) * s, (fy + sp->offsetY) * s, sp->width * s, sp->height * s};
+     app.sprites->render(*sp, nullptr, dst);
+ }
+ 
+diff --git a/noxsdl/src/quit_menu.cpp b/noxsdl/src/quit_menu.cpp
+index cf355e5..f14ef79 100644
+--- a/noxsdl/src/quit_menu.cpp
++++ b/noxsdl/src/quit_menu.cpp
+@@ -24,6 +24,12 @@ QuitMenu::QuitMenu(gui::Resources res, std::filesystem::path windowDir, Callback
+ {
+     // wndLoadQuitMenu: loaded once, centred across; hidden until Escape.
+     menu_ = gui_.load(windowDir_ / "QuitMenu.wnd", [this](gui::Window&, int message, gui::Window& from) {
++        if (message == gui::Hover) {
++            // (noxcore-arkos) ShellSelect as a button gets the focus, as on the title screens: with a game
++            // controller the only sign the focus moved (the game's own menu had none in a game).
++            gui_.resources().sound(0x398);
++            return false;
++        }
+         if (message != gui::Clicked) {
+             return false;
+         }
+diff --git a/noxsdl/src/screen_particles.cpp b/noxsdl/src/screen_particles.cpp
+index 04cfa51..8160bb7 100644
+--- a/noxsdl/src/screen_particles.cpp
++++ b/noxsdl/src/screen_particles.cpp
+@@ -195,7 +195,7 @@ void ScreenParticles::shellPointer(SDL_Point mouse, bool pressed, const std::fun
+ }
+ 
+ void ScreenParticles::draw(SDL_Renderer* renderer, std::uint32_t frame, float scale, float offsetX, float offsetY,
+-                           float width, float height, bool glow)
++                           float width, float height, bool glow, float between)
+ {
+     if (frame_ == 0 || frame < frame_) {
+         frame_ = frame;
+@@ -225,20 +225,35 @@ void ScreenParticles::draw(SDL_Renderer* renderer, std::uint32_t frame, float sc
+     camera.y = -offsetY / scale + static_cast<float>(outH) / (2 * scale);
+     SDL_Texture* tex = glow ? glowTexture(renderer) : nullptr;
+     const bool smooth = fxdraw::smoothOn();
+-    for (const auto& s : sparks_) {
+-        const auto& c = kColors[static_cast<std::size_t>(s.kind)];
+-        // Smooth drawing takes the exact position; the exe's shapes sit on whole pixels.
+-        const float x = smooth ? static_cast<float>(s.x) / 65536.0f : static_cast<float>(s.x >> 16);
+-        const float y = smooth ? static_cast<float>(s.y) / 65536.0f : static_cast<float>(s.y >> 16);
+-        if (tex && s.size > 0) {
+-            // The glow: size + 4 round, intensity size x 32, added on.
+-            SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_ADD);
+-            fxdraw::glow(renderer, camera, tex, x, y, c.glow, static_cast<float>(s.size + 4), s.size * 32);
++    // Smooth drawing takes the exact position; the exe's shapes sit on whole pixels.
++    // (noxcore-arkos) `between` of the way to its next step (its velocity, gravity's pull too).
++    const auto at = [&](const Spark& s) {
++        const float bx = static_cast<float>(s.x) + static_cast<float>(s.vx) * between;
++        const float by = static_cast<float>(s.y) + (static_cast<float>(s.vy) + static_cast<float>(s.gravity) * between) * between;
++        return SDL_FPoint{smooth ? bx / 65536.0f : std::floor(bx / 65536.0f), smooth ? by / 65536.0f : std::floor(by / 65536.0f)};
++    };
++    // (noxcore-arkos) All the glows, then all the points: drawn spark by spark, the blend and the drawing
++    // kind changed twice a spark, so the renderer couldn't batch them - a spellbook award's burst (600
++    // sparks, their trails up to 2048) was thousands of GPU draws, a 35 ms frame. In two runs each is a
++    // batch. (A point now sits over a later spark's glow instead of under it: not to be seen.)
++    if (tex) {
++        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_ADD);
++        for (const auto& s : sparks_) {
++            if (s.size > 0) {
++                // The glow: size + 4 round, intensity size x 32, added on.
++                const SDL_FPoint p = at(s);
++                fxdraw::glow(renderer, camera, tex, p.x, p.y, kColors[static_cast<std::size_t>(s.kind)].glow,
++                             static_cast<float>(s.size + 4), s.size * 32);
++            }
+         }
++    }
++    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
++    for (const auto& s : sparks_) {
+         // The point (drawPointMB), size / 2.
+-        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
++        const auto& c = kColors[static_cast<std::size_t>(s.kind)];
++        const SDL_FPoint p = at(s);
+         SDL_SetRenderDrawColor(renderer, c.point.r, c.point.g, c.point.b, 255);
+-        fxdraw::point(renderer, camera, x, y, s.size >> 1);
++        fxdraw::point(renderer, camera, p.x, p.y, s.size >> 1);
+     }
+     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+ }
+diff --git a/noxsdl/src/screen_particles.hpp b/noxsdl/src/screen_particles.hpp
+index a9f3cea..3a655cc 100644
+--- a/noxsdl/src/screen_particles.hpp
++++ b/noxsdl/src/screen_particles.hpp
+@@ -43,8 +43,10 @@ public:
+ 
+     /// Moves them on to `frame` (30 a second) and draws them: game pixel (x, y) at output
+     /// (offsetX + x * scale, offsetY + y * scale), on a screen `width` x `height` game pixels.
++    /// (noxcore-arkos) `between`: how far (0-1) the clock is past `frame` toward the next: each spark drawn
++    /// that far along its velocity, so at 60 FPS it moves every drawn frame, not every other.
+     void draw(SDL_Renderer* renderer, std::uint32_t frame, float scale, float offsetX, float offsetY, float width,
+-              float height, bool glow);
++              float height, bool glow, float between = 0.0f);
+ 
+     /// One frame of the shell pointer's sparks (the shell's main loop), the mouse at `mouse` in the menus'
+     /// 640 x 480 pixels with the left button `pressed`; `boom` plays ShellMouseBoom with a press's
+diff --git a/noxsdl/src/spellbook.cpp b/noxsdl/src/spellbook.cpp
+index 32ae372..e5b7878 100644
+--- a/noxsdl/src/spellbook.cpp
++++ b/noxsdl/src/spellbook.cpp
+@@ -646,7 +646,12 @@ void Spellbook::draw(SDL_Renderer* renderer, const BookContext& ctx, int w, int
+ {
+     const float s = Hud::scale(w, h);
+     lastHeight_ = static_cast<int>(static_cast<float>(h) / s);
+-    particles.draw(renderer, ctx.frame, s, 0, 0, static_cast<float>(w) / s, static_cast<float>(h) / s, true);
++    // (noxcore-arkos) ctx.frame is clockFrame (30 a second): how far the clock is into it, for the sparks' in-between.
++    // (From ctx.frame, what the sparks are stepped to: measured from the clock's own frame, one whose context was
++    // made just before the clock turned over was drawn a step back.)
++    const double clock = static_cast<double>(SDL_GetTicksNS()) * 30.0 / 1e9;
++    const float between = static_cast<float>(std::clamp(clock - static_cast<double>(ctx.frame), 0.0, 1.0));
++    particles.draw(renderer, ctx.frame, s, 0, 0, static_cast<float>(w) / s, static_cast<float>(h) / s, true, between);
+     if (!open_) {
+         return;
+     }
+diff --git a/noxsdl/src/sprite_cache.cpp b/noxsdl/src/sprite_cache.cpp
+index 458164b..e04257d 100644
+--- a/noxsdl/src/sprite_cache.cpp
++++ b/noxsdl/src/sprite_cache.cpp
+@@ -43,7 +43,19 @@ constexpr int kShareMaxHeight = 256;
+ constexpr std::size_t kBudget = std::size_t{512} << 20;
+ // Without a pack (video.bag's images alone: a map's are some 16-40 MB of textures) a smaller one,
+ // so a long session over many maps doesn't fill up to the HD budget (the project's call, 2026-10-16).
+-constexpr std::size_t kSdBudget = std::size_t{128} << 20;
++// (noxcore-arkos) 640 MB: every creature made at the start (map_preload.cpp) and, with a map's floors and things all made as it loads (makeImagesAhead,
++// makeFloorsAhead) a map is ~170 MB; at 128 MB they were let go and made again while walking.
++constexpr std::size_t kSdBudget = std::size_t{640} << 20;
++// (noxcore-arkos) The launcher's NOX_SPRITE_BUDGET_MB (from the device's memory) over kSdBudget.
++std::size_t sdBudgetBytes()
++{
++    static const std::size_t budget = [] {
++        const char* mb = SDL_getenv("NOX_SPRITE_BUDGET_MB");
++        const long v = mb ? std::strtol(mb, nullptr, 10) : 0;
++        return v >= 64 ? static_cast<std::size_t>(v) << 20 : kSdBudget;
++    }();
++    return budget;
++}
+ constexpr std::uint64_t kKeepMs = 3000;
+ constexpr std::uint64_t kForgetMs = 60000;
+ 
+@@ -394,6 +406,12 @@ void SpriteCache::endFrame(std::uint64_t nowMs)
+         return;
+     }
+     sweptMs_ = nowMs;
++    // (noxcore-arkos) Without a pack nothing is let go while the textures are within the budget (the loop
++    // below stops at its first candidate): listing and sorting some 20 000 entries for nothing took ~9 ms
++    // once a second on the handheld - that frame missed its refresh, a judder every second.
++    if (!pack_ && !decoder_ && textureBytes() <= sdBudgetBytes()) {
++        return;
++    }
+     repinGpuPages();
+     if (decoder_) {
+         decoder_->dropStale(nowMs, kStaleMs);
+@@ -469,12 +487,14 @@ void SpriteCache::endFrame(std::uint64_t nowMs)
+     }
+     std::ranges::sort(candidates, {}, &Candidate::usedMs);
+     std::size_t total = textureBytes();
+-    const std::size_t budget = pack_ ? kBudget : kSdBudget;
++    const std::size_t budget = pack_ ? kBudget : sdBudgetBytes();
+     for (const Candidate& c : candidates) {
+         // Stop at the first that may stay: idle under kForgetMs, and either the cache is within budget
+         // or it was used in the last kKeepMs.
+         const std::uint64_t idle = nowMs > c.usedMs ? nowMs - c.usedMs : 0;
+-        if (idle <= kForgetMs && (total <= budget || idle <= kKeepMs)) {
++        // (noxcore-arkos) Without a pack nothing is let go for age alone while within the budget:
++        // on a handheld's CPU, making an area's images again on the way back showed as hitches.
++        if ((!pack_ || idle <= kForgetMs) && (total <= budget || idle <= kKeepMs)) {
+             break; // (the rest are newer)
+         }
+         if (c.kind == 0) {
+@@ -1573,6 +1593,35 @@ const nox::video::DecodedImage* SpriteCache::decoded(std::int32_t imageIndex)
+     return it->second ? &*it->second : nullptr;
+ }
+ 
++void SpriteCache::noteMade(char kind, std::int32_t index)
++{
++    auto& [count, samples] = madeLog_[kind];
++    ++count;
++    if (samples.size() < 10 && std::find(samples.begin(), samples.end(), index) == samples.end()) {
++        samples.push_back(index);
++    }
++}
++
++std::string SpriteCache::takeMadeSummary()
++{
++    std::string out;
++    for (const auto& [kind, entry] : madeLog_) {
++        const char* name = kind == 'p' ? "plain" : kind == 'm' ? "mono" : kind == 't' ? "tinted" : "composite";
++        out += std::format("{}{} {}", out.empty() ? "" : "; ", name, entry.first);
++        std::string names;
++        for (const std::int32_t i : entry.second) {
++            if (i >= 0 && static_cast<std::size_t>(i) < bag_.images().size()) {
++                names += (names.empty() ? "" : " ") + bag_.images()[static_cast<std::size_t>(i)].name;
++            }
++        }
++        if (!names.empty()) {
++            out += " (" + names + ")";
++        }
++    }
++    madeLog_.clear();
++    return out;
++}
++
+ const Sprite* SpriteCache::get(std::int32_t imageIndex)
+ {
+     auto [it, created] = sprites_.try_emplace(imageIndex);
+@@ -1616,6 +1665,9 @@ const Sprite* SpriteCache::get(std::int32_t imageIndex)
+             e = makeNow(job);
+         }
+     }
++    if (e.sprite) {
++        noteMade('p', imageIndex); // (noxcore-arkos)
++    }
+     return serve(e, job);
+ }
+ 
+@@ -1693,6 +1745,7 @@ const Sprite* SpriteCache::mono(const nox::things::ImageRef& ref, SDL_Color colo
+         rgba[i + 1] = static_cast<std::uint8_t>(lum * colour.g >> 8);
+         rgba[i + 2] = static_cast<std::uint8_t>(lum * colour.b >> 8);
+     }
++    noteMade('m', index); // (noxcore-arkos)
+     e = makeEntry(rgba, w, h, base->offsetX, base->offsetY, true);
+     if (!e.sprite) {
+         return nullptr;
+@@ -1792,6 +1845,7 @@ const Sprite* SpriteCache::tinted(std::int32_t imageIndex, const Materials& mate
+         const std::string key = tintKey(imageIndex, materials);
+         auto [it, created] = composites_.try_emplace(key);
+         if (created) {
++            noteMade('t', imageIndex); // (noxcore-arkos)
+             Entry& e = it->second;
+             // An HD image: from the workers when the original can stand in meanwhile.
+             if (hd && !decodesLater(imageIndex)) {
+@@ -1956,6 +2010,7 @@ const Sprite* SpriteCache::composite(const std::string& key, int width, int heig
+     if (!found) {
+         auto [it, created] = composites_.try_emplace(key);
+         if (created) {
++            noteMade('c', -1); // (noxcore-arkos)
+             it->second = makeEntry(build(), width, height, 0, 0, true, pin && compositePinAllowed());
+         }
+         found = &it->second;
+diff --git a/noxsdl/src/sprite_cache.hpp b/noxsdl/src/sprite_cache.hpp
+index 41b7318..c032e2a 100644
+--- a/noxsdl/src/sprite_cache.hpp
++++ b/noxsdl/src/sprite_cache.hpp
+@@ -280,6 +280,12 @@ public:
+     std::size_t loaded() const { return sprites_.size(); }
+     /// How many images video.bag has (their indexes 0 to this less one).
+     std::size_t bagImages() const { return bag_.images().size(); }
++    /// (noxcore-arkos) video.bag's index (names, sizes): sessionImages' interface list without a pack.
++    const nox::video::VideoBag& bag() const { return bag_; }
++    /// (noxcore-arkos, --frame-stats) What was made on demand since the last call, by kind (plain,
++    /// mono, tinted, composite) with a few names: what the preloads miss.
++    std::string takeMadeSummary();
++    void noteMade(char kind, std::int32_t index);
+     /// Whether get(index) would hand out what's made already (nothing read or made), and the same
+     /// for composite(key): MapView's make budget (setFloorMakeBudget) skips what isn't.
+     bool cached(std::int32_t index) const { return sprites_.contains(index); }
+@@ -438,6 +444,7 @@ private:
+ 
+     SDL_Renderer* renderer_;
+     nox::video::VideoBag& bag_;
++    std::map<char, std::pair<std::size_t, std::vector<std::int32_t>>> madeLog_; ///< (noteMade)
+     std::shared_ptr<nox::video::VideoBag> modImages_; ///< (level 18: segments keyed kModSegment | its number)
+     std::map<std::int32_t, Entry> sprites_;
+     std::map<std::pair<std::int32_t, std::uint32_t>, Entry> mono_; ///< (image, 0xRRGGBB)
+diff --git a/noxsdl/src/text.cpp b/noxsdl/src/text.cpp
+index 3b4fc31..d82898c 100644
+--- a/noxsdl/src/text.cpp
++++ b/noxsdl/src/text.cpp
+@@ -230,6 +230,24 @@ std::pair<float, float> Font::inkSpan(std::string_view utf8, int pixelSize)
+     return {top, bottom};
+ }
+ 
++std::pair<float, float> Font::inkSpanX(std::string_view utf8, int pixelSize)
++{
++    Face& f = face(pixelSize);
++    float pen = 0, left = 0, right = 0;
++    bool any = false;
++    for (std::size_t pos = 0; pos < utf8.size();) {
++        const Glyph& g = glyph(f, nextCodepoint(utf8, pos));
++        if (g.page && g.source.w > 0) {
++            const float l = std::round(pen) + g.offsetX;
++            left = any ? std::min(left, l) : l;
++            right = any ? std::max(right, l + g.source.w) : l + g.source.w;
++            any = true;
++        }
++        pen += g.advance;
++    }
++    return {left, right};
++}
++
+ float Font::linePerEm()
+ {
+     return onGameCell_ ? (cell_.rows + 1) / cell_.rows : lineHeight(100) / 100.0f;
+diff --git a/noxsdl/src/text.hpp b/noxsdl/src/text.hpp
+index ae35a97..b61f93f 100644
+--- a/noxsdl/src/text.hpp
++++ b/noxsdl/src/text.hpp
+@@ -109,6 +109,9 @@ public:
+     /// (noxcpp) How far below a line's top a string's ink starts and ends (its glyphs' drawn pixels),
+     /// for centring a short label on a point in any face; {0, 0} for no ink.
+     std::pair<float, float> inkSpan(std::string_view utf8, int pixelSize);
++    /// (noxcore-arkos) The ink's left and right edges from the pen's start (whole-pixel pen, as
++    /// drawn): a letter centred by its ink, not its advance (the button glyphs').
++    std::pair<float, float> inkSpanX(std::string_view utf8, int pixelSize);
+     /// The pixel size whose lines are `gamePixels` game pixels tall at `scale` screen pixels a
+     /// game pixel (rounded), at least `least`: the windows' text sizes. On the game's cell a
+     /// default.fnt line (10) is its 9 rows at `scale`, a large.fnt one (16) its 15.
+diff --git a/noxsdl/src/volume_osd.cpp b/noxsdl/src/volume_osd.cpp
+new file mode 100644
+index 0000000..f839970
+--- /dev/null
++++ b/noxsdl/src/volume_osd.cpp
+@@ -0,0 +1,196 @@
++// (noxcore-arkos) VolumeOsd (volume_osd.hpp).
++#include "volume_osd.hpp"
++
++#include "text.hpp"
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdio>
++#include <string>
++
++#ifdef __linux__
++#include <fcntl.h>
++#include <linux/input.h>
++#include <poll.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++#endif
++
++namespace noxsdl {
++
++namespace {
++
++constexpr std::uint64_t kShowMs = 1500;  // on screen after the last press
++constexpr std::uint64_t kFadeMs = 300;   // its last part fading out
++
++#ifdef __linux__
++/// The mixer's level, 0-100: "[35%]" in amixer's Master (or PCM) report; -1 if there's none.
++int mixerLevel()
++{
++    for (const char* control : {"Master", "PCM", "Playback"}) {
++        const std::string cmd = std::string("amixer sget '") + control + "' 2>/dev/null";
++        FILE* p = popen(cmd.c_str(), "r");
++        if (!p) {
++            continue;
++        }
++        int level = -1;
++        std::array<char, 256> line{};
++        while (level < 0 && std::fgets(line.data(), static_cast<int>(line.size()), p)) {
++            const std::string s(line.data());
++            const auto open = s.find('[');
++            const auto pct = s.find("%]", open == std::string::npos ? 0 : open);
++            if (open != std::string::npos && pct != std::string::npos && pct > open) {
++                level = std::atoi(s.c_str() + open + 1);
++            }
++        }
++        pclose(p);
++        if (level >= 0) {
++            return std::clamp(level, 0, 100);
++        }
++    }
++    return -1;
++}
++
++bool hasVolumeKeys(int fd)
++{
++    std::array<unsigned long, (KEY_MAX + 1 + 8 * sizeof(unsigned long) - 1) / (8 * sizeof(unsigned long))> bits{};
++    if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof bits), bits.data()) < 0) {
++        return false;
++    }
++    const auto has = [&](int key) {
++        return (bits[static_cast<std::size_t>(key) / (8 * sizeof(unsigned long))] >> (key % (8 * sizeof(unsigned long)))) & 1UL;
++    };
++    return has(KEY_VOLUMEUP) || has(KEY_VOLUMEDOWN);
++}
++#endif
++
++} // namespace
++
++std::unique_ptr<VolumeOsd> VolumeOsd::start()
++{
++#ifdef __linux__
++    std::unique_ptr<VolumeOsd> osd(new VolumeOsd());
++    for (int i = 0; i < 32; ++i) {
++        const std::string path = "/dev/input/event" + std::to_string(i);
++        const int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++        if (fd < 0) {
++            continue;
++        }
++        if (hasVolumeKeys(fd)) {
++            osd->fds_.push_back(fd);
++        } else {
++            close(fd);
++        }
++    }
++    if (osd->fds_.empty()) {
++        return nullptr;
++    }
++    SDL_Log("volume bar: watching %zu input device(s) with volume buttons", osd->fds_.size());
++    osd->thread_ = std::thread([p = osd.get()] { p->run(); });
++    return osd;
++#else
++    return nullptr;
++#endif
++}
++
++VolumeOsd::~VolumeOsd()
++{
++    stop_ = true;
++    if (thread_.joinable()) {
++        thread_.join();
++    }
++#ifdef __linux__
++    for (const int fd : fds_) {
++        close(fd);
++    }
++#endif
++}
++
++void VolumeOsd::run()
++{
++#ifdef __linux__
++    std::vector<pollfd> polls;
++    for (const int fd : fds_) {
++        polls.push_back({fd, POLLIN, 0});
++    }
++    while (!stop_) {
++        if (poll(polls.data(), polls.size(), 100) <= 0) {
++            continue;
++        }
++        bool pressed = false;
++        for (const auto& p : polls) {
++            if (!(p.revents & POLLIN)) {
++                continue;
++            }
++            input_event ev{};
++            while (read(p.fd, &ev, sizeof ev) == static_cast<ssize_t>(sizeof ev)) {
++                if (ev.type == EV_KEY && (ev.code == KEY_VOLUMEUP || ev.code == KEY_VOLUMEDOWN) && ev.value != 0) {
++                    pressed = true;
++                }
++            }
++        }
++        if (pressed) {
++            SDL_Delay(90); // (the firmware sets the new level first)
++            level_ = mixerLevel();
++            shownMs_ = SDL_GetTicks();
++        }
++    }
++#endif
++}
++
++void VolumeOsd::draw(SDL_Renderer* renderer, Font* font, int w, int h)
++{
++    const std::uint64_t shown = shownMs_.load();
++    const int level = level_.load();
++    if (shown == 0 || level < 0) {
++        return;
++    }
++    const std::uint64_t age = SDL_GetTicks() - shown;
++    if (age >= kShowMs) {
++        return;
++    }
++    const float a = age + kFadeMs > kShowMs ? static_cast<float>(kShowMs - age) / kFadeMs : 1.0f;
++    const auto alpha = [a](int v) { return static_cast<Uint8>(std::lround(v * a)); };
++    // In the game's 640 x 480 units, scaled to the output: a panel at the top, centred.
++    const float s = std::max(1.0f, std::min(static_cast<float>(w) / 640.0f, static_cast<float>(h) / 480.0f));
++    const float pw = 236 * s, ph = 30 * s;
++    const float px = std::round((static_cast<float>(w) - pw) / 2), py = std::round(14 * s);
++    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
++    const auto fill = [&](float x, float y, float ww, float hh, int r, int g, int b, int al) {
++        SDL_SetRenderDrawColor(renderer, static_cast<Uint8>(r), static_cast<Uint8>(g), static_cast<Uint8>(b), alpha(al));
++        const SDL_FRect rc{x, y, ww, hh};
++        SDL_RenderFillRect(renderer, &rc);
++    };
++    // The panel: near-black, a gold frame (the game's gold text colour), a darker gold inner line.
++    fill(px, py, pw, ph, 8, 6, 4, 225);
++    const float t = std::max(1.0f, std::round(1.5f * s));
++    fill(px, py, pw, t, 230, 165, 65, 255);
++    fill(px, py + ph - t, pw, t, 230, 165, 65, 255);
++    fill(px, py, t, ph, 230, 165, 65, 255);
++    fill(px + pw - t, py, t, ph, 230, 165, 65, 255);
++    fill(px + t, py + t, pw - 2 * t, std::max(1.0f, s), 120, 82, 28, 255);
++    // "Volume", the bar (20 segments), the percentage.
++    const float gameScale = s;
++    if (font) {
++        font->drawGameText("Volume", (px + 8 * s) / gameScale, (py + 10 * s) / gameScale, gameScale, SDL_Color{230, 165, 65, alpha(255)});
++        char pct[8];
++        std::snprintf(pct, sizeof pct, "%d%%", level);
++        const float tw = font->measureGameText(pct, gameScale);
++        font->drawGameText(pct, (px + pw - 8 * s - tw) / gameScale, (py + 10 * s) / gameScale, gameScale, SDL_Color{240, 220, 170, alpha(255)});
++    }
++    constexpr int kSegments = 20;
++    const float bx = px + 58 * s, bw = pw - 58 * s - 44 * s, by = py + 10 * s, bh = 10 * s;
++    const float seg = bw / kSegments;
++    const int lit = static_cast<int>(std::lround(level * kSegments / 100.0));
++    for (int i = 0; i < kSegments; ++i) {
++        const float x = bx + static_cast<float>(i) * seg;
++        if (i < lit) {
++            fill(x, by, seg - std::max(1.0f, s), bh, 240, 180, 42, 255);
++        } else {
++            fill(x, by, seg - std::max(1.0f, s), bh, 60, 44, 20, 200);
++        }
++    }
++}
++
++} // namespace noxsdl
+diff --git a/noxsdl/src/volume_osd.hpp b/noxsdl/src/volume_osd.hpp
+new file mode 100644
+index 0000000..17389c5
+--- /dev/null
++++ b/noxsdl/src/volume_osd.hpp
+@@ -0,0 +1,40 @@
++// (noxcore-arkos) VolumeOsd: a volume bar over the game when the handheld's volume buttons are pressed.
++// Handheld firmwares change the volume themselves (ArkOS's ogage: the mixer's Master) and show nothing over
++// a game; this watches the same buttons (the input devices with KEY_VOLUMEUP / KEY_VOLUMEDOWN) on a thread
++// of its own, reads the new level from the mixer (amixer) and shows it for a moment. Linux only.
++#pragma once
++
++#include <SDL3/SDL.h>
++
++#include <atomic>
++#include <memory>
++#include <thread>
++#include <vector>
++
++namespace noxsdl {
++
++class Font;
++
++class VolumeOsd {
++public:
++    /// Started when some input device has volume buttons; nullptr otherwise (and off Linux).
++    static std::unique_ptr<VolumeOsd> start();
++    ~VolumeOsd();
++    VolumeOsd(const VolumeOsd&) = delete;
++    VolumeOsd& operator=(const VolumeOsd&) = delete;
++
++    /// The bar at the top of the frame (output pixels w x h), while it's showing.
++    void draw(SDL_Renderer* renderer, Font* font, int w, int h);
++
++private:
++    VolumeOsd() = default;
++    void run();
++
++    std::vector<int> fds_;
++    std::thread thread_;
++    std::atomic<bool> stop_{false};
++    std::atomic<int> level_{-1};             ///< 0-100, -1 unknown
++    std::atomic<std::uint64_t> shownMs_{0};  ///< SDL_GetTicks() of the last change
++};
++
++} // namespace noxsdl

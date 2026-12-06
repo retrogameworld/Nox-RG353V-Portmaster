@@ -1,0 +1,6 @@
+# Sony controllers' hidraw readable by the games (user ark): SDL's HIDAPI drivers then talk to them
+# directly - DualSense / DualShock 4 rumble, lights, full button and touchpad mapping - instead of
+# the basic evdev joystick. USB and Bluetooth. Added for NoX Core; remove this file to undo.
+# DualShock 4 (v1, v2), DualSense, DualSense Edge
+KERNEL=="hidraw*", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="05c4|09cc|0ce6|0df2", MODE="0666"
+KERNEL=="hidraw*", KERNELS=="*054C:05C4*|*054C:09CC*|*054C:0CE6*|*054C:0DF2*", MODE="0666"

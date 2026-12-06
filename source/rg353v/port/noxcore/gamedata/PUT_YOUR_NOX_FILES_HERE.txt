@@ -1,0 +1,7 @@
+Copy your own Nox game files into this folder (the GOG version is the easiest to get).
+
+Everything from your Nox install folder: thing.bin, gamedata.bin, modifier.bin, monster.bin, video.bag,
+video.idx, Audio.bag, Audio.idx, nox.csf, default.cfg, the maps, MUSIC, MOVIES and Dialog folders, and so on.
+The .exe and .dll files aren't needed. Letter case doesn't matter. Your Save folder can come along too.
+
+NoX Core reads the game's files; it contains none of them.

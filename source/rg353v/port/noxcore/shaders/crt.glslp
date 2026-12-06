@@ -1,0 +1,15 @@
+# NoX Core's CRT Effect (Options > Advanced > More > CRT Effect).
+# Change the numbers below to taste (0.0 = off .. 1.0 = full); restart NoX Core to apply.
+# Your RetroArch preset is kept beside this as retroarch-zfast.glslp: to use it instead, copy it
+# over this file (its scanlines are off at NoX's 480 lines, so mostly its mask shows).
+shaders = "1"
+shader0 = "nox-crt.glsl"
+filter_linear0 = "false"
+scale_type0 = "viewport"
+scale0 = "1.0"
+
+SCANLINES = "0.15"
+SCAN_FADE = "0.50"
+MASK_DARK = "0.20"
+MASK_FADE = "1.00"
+BRIGHTNESS = "1.06"

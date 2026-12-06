@@ -1,0 +1,81 @@
+name: Bug report
+description: Something went wrong in Nox for the RG353V (crash, black screen, graphics, sound, controls...)
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **Please attach the log file** - without it most problems can't be tracked down.
+
+        The logs are `log.txt` and `noxcore-log.txt` in the `noxcore` folder of your ports folder (the session before:
+        `log.prev.txt`, `noxcore-log.prev.txt`). Please attach `device.txt` from there too.
+
+        If the problem is in NoX Core itself (not in one of the changes listed in this project's README), it may
+        belong at https://github.com/mordentral/NoXCore instead.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the problem, and what you expected to happen instead.
+      placeholder: "The game closes when I open the inventory in Ix."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen
+      description: The steps that lead to the problem, and whether it happens every time.
+      placeholder: |
+        1. Load my character ...
+        2. Go to ...
+        3. ...
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release you downloaded, for example v1.0.0.
+      placeholder: "v1.0.0"
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Device, firmware and PortMaster version
+      placeholder: "RG353V, ArkOS 2.0 (02092025), PortMaster 2024.03"
+    validations:
+      required: true
+
+  - type: input
+    id: settings
+    attributes:
+      label: Options
+      description: The options you changed (CRT Effect, Bloom, Battery Saver, Smoothing...).
+      placeholder: "CRT Subtle, Bloom on, Battery Saver off"
+    validations:
+      required: false
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log files (log.txt, noxcore-log.txt)
+      description: |
+        Drag and drop `log.txt` and `noxcore-log.txt` into this box (or click here and paste them).
+        They are in the `noxcore` folder in your ports folder.
+      placeholder: Drop log.txt and noxcore-log.txt here
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Screenshots, videos, settings you changed, or anything else that might help.
+    validations:
+      required: false

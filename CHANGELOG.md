@@ -1,0 +1,39 @@
+# Changelog
+
+What changed in each release of Nox for the RG353V (a PortMaster handheld fork of NoX Core). The newest is at the top.
+
+## v1.0.0 (2026-12-06)
+First release: NoX Core of 2026-12-04 (`b4cbba9`) as a PortMaster port, tested on the RG353V (ArkOS 2.0, PortMaster
+2024.03).
+- **Cross-built for aarch64 against glibc 2.30**; SDL3 with KMSDRM, OpenGL ES 2, ALSA / PulseAudio; classic page flips
+  (no flicker) and double buffering.
+- **The screen, memory and chip detected at start:** the game's size to fit the screen's shape (640 x 480 on 4:3),
+  the preload budget to fit the memory, steady clocks on the RK3566.
+- **A steady 60 FPS:** everything preloaded while loading (at start and for each level, floors included; a Conjurer's
+  summons with each level), your own character's armour and weapons in their colours made ahead (again on each
+  change), nothing thrown away while playing, the inventory drawn ahead.
+- **Battery Saver:** 30 FPS paced to every other refresh, lower clocks.
+- **Bloom** rebuilt for OpenGL ES 2 as a 3-pass GLSL preset (`shaders/bloom.glslp`), on the world only; holds 60 FPS
+  and steps aside for a moment when a scene's effects already fill the GPU; works together with the CRT Effect.
+- **CRT Effect** (Off / Subtle / Medium / Strong) through a RetroArch-style GLSL preset, with its own shader for
+  640 x 480.
+- **Softer Reds** (Options > More): strongly red colours a little darker through a one-pass shader; other colours
+  unchanged.
+- **Loading only loads:** while "Loading..." is up, the chapter screens' and fades' clock stands still and the sound
+  is held (music, voices, sounds alike); the chapter screen's voice starts with its picture.
+- **Handheld button names and colours** (L1 / L2 / Select / Start, A B X Y in the Anbernic colours, DualSense /
+  DualShock colours), a real D-pad icon, letters centred; HUD prompts 1.6x larger (pairs 1.3x), kept above the
+  screen's bottom.
+- **Controller mode without asking** when no keyboard or mouse is connected; one-press Select + Start quit; A skips
+  the logos, legal screen and chapter pictures.
+- **The inventory's map square** opens and closes the map (NoX Core drew it but didn't answer it).
+- **Save / load lists:** the date in one line ("12/6/26 15:30"), the list reaches the box's right edge in game and in
+  the main menu's Solo screen, no focus frame round lists or self-lit buttons.
+- **Speech and the first sounds** wait until a chapter's picture is gone and the level shows.
+- **The spellbook's sparkles and the award's flying icon** smooth at 60 FPS; sparks and particles drawn glows first,
+  then dots, in two batches (thousands of GPU draws a frame before on OpenGL ES 2).
+- **The in-game menus** (quit menu, Options, save / load) play the focus sound as the controller moves.
+- **A volume bar** in the game's style when the volume buttons are pressed (they no longer count as a key press).
+  Camera judder at 60 FPS fixed (a once-a-second cache check missed a refresh).
+- **Updates from GitHub** by holding L1 while starting NoX Core, keeping game files, saves and settings.
+- The previous session's logs kept (`log.prev.txt`, `noxcore-log.prev.txt`).

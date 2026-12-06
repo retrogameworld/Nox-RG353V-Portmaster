@@ -1,0 +1,12 @@
+# NoX Core's Softer Reds (Options > Advanced > More > Softer Reds): strongly red colours a little darker.
+# Change the numbers below to taste (0.0 = no change); restart NoX Core to apply.
+#   RED_SOFTEN      how much darker a pure red gets (0.22 = 22 percent less red)
+#   RED_DESATURATE  how much a pure red is eased toward grey
+shaders = "1"
+shader0 = "nox-colour.glsl"
+filter_linear0 = "false"
+scale_type0 = "viewport"
+scale0 = "1.0"
+
+RED_SOFTEN = "0.22"
+RED_DESATURATE = "0.12"

@@ -1,0 +1,15 @@
+[Unit]
+Description=Volume key click (hear the new volume level in games)
+After=sound.target local-fs.target
+
+[Service]
+User=ark
+Group=ark
+SupplementaryGroups=input audio
+ExecStart=/usr/bin/python3 /usr/local/bin/volume-click.py
+Restart=on-failure
+RestartSec=5
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

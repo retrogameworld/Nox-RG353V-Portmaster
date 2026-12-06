@@ -1,0 +1,25 @@
+# NoX Core's Bloom (Options > Advanced > More > Bloom): a soft glow round fire, spells and lights.
+# Change the numbers below to taste; restart NoX Core to apply.
+#   BLOOM_THRESHOLD  how bright a pixel must be to glow (0.0 - 1.0; lower: more of the picture glows)
+#   BLOOM_KNEE       how gently the glow fades in above the threshold
+#   BLOOM_SPREAD     how wide the glow reaches
+#   BLOOM_STRENGTH   how strong it is (0.0 off - 2.0)
+# (Its glow is worked out on a quarter-size picture, 160 x 120 on a 640 x 480 screen: cheap.)
+shaders = "3"
+shader0 = "nox-bloom-bright.glsl"
+filter_linear0 = "true"
+scale_type0 = "source"
+scale0 = "0.25"
+shader1 = "nox-bloom-blur.glsl"
+filter_linear1 = "true"
+scale_type1 = "source"
+scale1 = "1.0"
+shader2 = "nox-bloom-mix.glsl"
+filter_linear2 = "true"
+scale_type2 = "viewport"
+scale2 = "1.0"
+
+BLOOM_THRESHOLD = "0.50"
+BLOOM_KNEE = "0.30"
+BLOOM_SPREAD = "2.00"
+BLOOM_STRENGTH = "1.00"
