@@ -26,6 +26,7 @@ CONTROLS (built-in controller; any SDL gamepad and DualSense / DualShock work to
   D-pad Left / Right   spell sets              Select   inventory   (L2 + Select: spell book)
   Start                menu                    L2 + Start  map
   Select + Start       quit (as other ports)
+  R3 (right stick in)  screenshot: gamedata/nox1.bmp, nox2.bmp ...
   The on-screen prompts show the RG353V's own names and colours (A red, B yellow, X blue, Y green).
   With no USB / Bluetooth keyboard or mouse connected the game starts in controller mode directly.
 

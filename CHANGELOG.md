@@ -2,6 +2,14 @@
 
 What changed in each release of Nox for the RG353V (a PortMaster handheld fork of NoX Core). The newest is at the top.
 
+## v1.0.1 (2026-12-07)
+- **The spellbook's pad prompt** ("L2 + Select") beside the book, stacked as "L2 +" over "Select": under the book it
+  covered the spell-set arrows; in one row (a pair is at least 16 pixels high, some 60 wide) it didn't fit beside it.
+- **"Loading..." centred:** its width was measured in the game's units and taken as screen pixels (half its width right
+  of the middle); its capitals' middle now on the screen's.
+- **R3 takes a screenshot** again (`gamedata/nox1.bmp`, `nox2.bmp`...): the handheld's way to take one in game.
+- **The main menu's save list** (Solo > Load) reaches the box's right edge, as the in-game Load screen's already did.
+
 ## v1.0.0 (2026-12-06)
 First release: NoX Core of 2026-12-04 (`b4cbba9`) as a PortMaster port, tested on the RG353V (ArkOS 2.0, PortMaster
 2024.03).

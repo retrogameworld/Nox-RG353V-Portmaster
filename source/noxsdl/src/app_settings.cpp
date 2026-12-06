@@ -521,9 +521,12 @@ void drawLoading(App& app)
     }
     const std::string_view text = "Loading...";
     if (app.font) {
+        // (Centred in the game's units, as drawGameText takes them: measureGameText's width is in them too - taken
+        // as screen pixels, it sat half its width right of the middle. The capitals' middle (cap height 7, from the
+        // top given) on the screen's.)
         const float scale = 2.0f;
         const float tw = app.font->measureGameText(text, scale);
-        app.font->drawGameText(text, (static_cast<float>(w) - tw) / 2 / scale, (static_cast<float>(h) / 2 - 9 * scale) / scale, scale,
+        app.font->drawGameText(text, (static_cast<float>(w) / scale - tw) / 2, static_cast<float>(h) / scale / 2 - 3.5f, scale,
                                SDL_Color{232, 200, 120, 255});
     } else {
         // Before the game's fonts (at start): "Loading..." in a little 5 x 8 pixel font of filled

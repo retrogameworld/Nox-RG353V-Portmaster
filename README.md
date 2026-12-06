@@ -19,9 +19,15 @@ is the easiest).
 The Windows handheld version (ASUS ROG Ally X) is its own project:
 [Nox-Windows-RogAllyX](https://github.com/retrogameworld/Nox-Windows-RogAllyX).
 
-## What's new in v1.0.0 (2026-12-06)
-- First release: NoX Core of 2026-12-04 (`b4cbba9`) as a PortMaster port, with everything in
-  [Differences from NoX Core](#differences-from-nox-core), tested on the RG353V (ArkOS 2.0, PortMaster 2024.03).
+## What's new in v1.0.1 (2026-12-07)
+- **The spellbook's prompt** ("L2 + Select") sits beside the book, stacked as "L2 +" over "Select", clear of the book
+  and the spell-set arrows.
+- **"Loading..."** is centred on the screen (it sat a little right of the middle and high).
+- **R3 takes a screenshot** again (`gamedata/nox1.bmp`, `nox2.bmp`...).
+- **The main menu's save list** (Solo > Load) reaches the box's right edge, as the in-game Load screen's.
+
+v1.0.0 was the first release: NoX Core of 2026-12-04 (`b4cbba9`) as a PortMaster port, with everything in
+[Differences from NoX Core](#differences-from-nox-core), tested on the RG353V (ArkOS 2.0, PortMaster 2024.03).
 
 ## Differences from NoX Core
 
@@ -124,6 +130,7 @@ On the built-in controls; any SDL gamepad works, DualSense / DualShock included 
 | **L2 + Start** | map | |
 | **L2 + Right / Left** | chat / team chat (on-screen keyboard) | |
 | **L3** | jump | |
+| **R3** | screenshot (`gamedata/nox1.bmp`, `nox2.bmp`...) | |
 | **Select + Start** | **quit to the menu** (like other ports) | |
 | **A or B** | skip the logos, the legal screen and a chapter's picture | |
 
@@ -272,6 +279,8 @@ for those the port shows **L1 / R1 / L2 / R2**, **Select / Start**, and:
 - **A real D-pad icon**: a plus-shaped pad with the direction meant lit gold and an arrow in it.
 - **Prompts 1.6 times larger** on the spell bar, potions and weapon swap (pairs like "L2 + Select" 1.3x), kept on
   screen.
+- **The spellbook's "L2 + Select"** stacked beside the book, "L2 +" over "Select": in one row a pair is some 60 pixels
+  wide, and under the book it covered the spell-set arrows.
 - **DualSense / DualShock** show cross, circle, square and triangle in their own colours.
 
 ### Quitting, skipping and input

@@ -328,6 +328,7 @@ PadConfig defaultPadConfig()
     bind("Chat", B::DpadRight, true); // (the on-screen keyboard opens with the line)
     bind("TeamChat", B::DpadLeft, true);
     bind("ToggleConsole", B::RightStick, true);
+    bind("ScreenShot", B::RightStick); // (noxcore-arkos) R3: a screenshot (nox<n>.bmp in the game folder)
     bind("MenuAccept", B::South);
     bind("MenuBack", B::East);
     bind("MenuBack", B::Start);

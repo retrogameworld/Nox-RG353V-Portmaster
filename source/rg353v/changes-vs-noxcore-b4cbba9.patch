@@ -129,7 +129,7 @@ index 3edd27e..3ba5b7a 100644
  SDL_AppResult showMovie(App& app, bool shotReady);
  
 diff --git a/noxsdl/src/app_settings.cpp b/noxsdl/src/app_settings.cpp
-index a9d747b..c72cd2f 100644
+index a9d747b..13645db 100644
 --- a/noxsdl/src/app_settings.cpp
 +++ b/noxsdl/src/app_settings.cpp
 @@ -12,9 +12,13 @@
@@ -190,7 +190,7 @@ index a9d747b..c72cd2f 100644
      e.updateLocation = app.updatePackaged;
      e.recordGames = app.recordGames;
      e.setAccessibility(a11y::current());
-@@ -470,12 +486,125 @@ void setOtherUnits(App& app)
+@@ -470,12 +486,128 @@ void setOtherUnits(App& app)
  
  /// The map's own images queued for the HD decoders and kept till the next map (SpriteCache::beginMap):
  /// as a map loads, and when the HD images are turned on in one.
@@ -229,9 +229,12 @@ index a9d747b..c72cd2f 100644
 +    }
 +    const std::string_view text = "Loading...";
 +    if (app.font) {
++        // (Centred in the game's units, as drawGameText takes them: measureGameText's width is in them too - taken
++        // as screen pixels, it sat half its width right of the middle. The capitals' middle (cap height 7, from the
++        // top given) on the screen's.)
 +        const float scale = 2.0f;
 +        const float tw = app.font->measureGameText(text, scale);
-+        app.font->drawGameText(text, (static_cast<float>(w) - tw) / 2 / scale, (static_cast<float>(h) / 2 - 9 * scale) / scale, scale,
++        app.font->drawGameText(text, (static_cast<float>(w) / scale - tw) / 2, static_cast<float>(h) / scale / 2 - 3.5f, scale,
 +                               SDL_Color{232, 200, 120, 255});
 +    } else {
 +        // Before the game's fonts (at start): "Loading..." in a little 5 x 8 pixel font of filled
@@ -316,7 +319,7 @@ index a9d747b..c72cd2f 100644
      }
  }
  
-@@ -490,6 +619,9 @@ void preloadSession(App& app)
+@@ -490,6 +622,9 @@ void preloadSession(App& app)
          SDL_Log("session images: %zu HD (%s), listed in %.1f ms", images.images.size(), counts.c_str(),
                  static_cast<double>(SDL_GetTicksNS() - start) / 1e6);
          app.sprites->beginSession(images);
@@ -326,7 +329,7 @@ index a9d747b..c72cd2f 100644
      }
  }
  
-@@ -502,6 +634,13 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
+@@ -502,6 +637,13 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
      app.serverMapVote = e.serverMapVote;
      app.exactMaths = e.exactMaths;
      app.updateCheck = e.updateCheck; // (read at start: a change counts from the next)
@@ -340,7 +343,7 @@ index a9d747b..c72cd2f 100644
      app.recordGames = e.recordGames; // ((noxcpp) from the next game joined)
      // ((noxcpp) The accessibility options, at once: read as the HUD, the text and the colours are drawn.)
      a11y::current() = {a11y::interfacePercent(e.interfaceSize), a11y::textPercent(e.textSize), e.colourBlind, e.subtitles};
-@@ -556,6 +695,7 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
+@@ -556,6 +698,7 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
      app.csfText = e.csfText; // (taken at start, with nox.csf: applyTextCodepage)
      app.csfShift = e.csfShift;
      app.language = e.language; // (taken at start: applyLanguage)
@@ -1680,12 +1683,16 @@ index 351db38..4cd2a7b 100644
  
  void Gui::padFocus(Window* w)
 diff --git a/noxsdl/src/hud.cpp b/noxsdl/src/hud.cpp
-index 2e71ad1..8c9b495 100644
+index 2e71ad1..a13e529 100644
 --- a/noxsdl/src/hud.cpp
 +++ b/noxsdl/src/hud.cpp
-@@ -499,8 +499,15 @@ void Hud::draw(SDL_Renderer* renderer, Font* font, SpriteCache& sprites, const n
+@@ -497,10 +497,18 @@ void Hud::draw(SDL_Renderer* renderer, Font* font, SpriteCache& sprites, const n
+     const auto textWidth = [&](const std::string& t) { return font ? font->measureGameText(t, l.s) : 0.0f; };
+     // (noxcpp) A key's place with the game controller's button instead: its glyph (or the
      // modifier's and the button's), small, centred on game pixel (cx, cy).
-     const auto padKey = [&](const pad::PromptLabels& prompt, float cx, float cy, float size) {
+-    const auto padKey = [&](const pad::PromptLabels& prompt, float cx, float cy, float size) {
++    // (noxcore-arkos) `anchor`: where cx is on the prompt - 0.5 its middle (the game's), 1 its right end.
++    const auto padKey = [&](const pad::PromptLabels& prompt, float cx, float cy, float size, float anchor = 0.5f) {
          static const pad::GlyphInk ink{{1, 1, 1, 1}, {0.05f, 0.04f, 0.03f, 0.85f}, {0.55f, 0.52f, 0.48f, 1}};
 +        // (noxcore-arkos) 1.6 times the size: at a handheld's 640 x 480 the 8-10 pixel prompts on the
 +        // spell slots and potions couldn't be read; a pair (L2 + Select) 1.3 times, being wider and taller.
@@ -1694,12 +1701,51 @@ index 2e71ad1..8c9b495 100644
          const float width = pad::promptWidth(font, prompt, size * l.s);
 -        pad::drawPrompt(renderer, font, prompt, std::round(cx * l.s - width / 2), cy * l.s, size * l.s, ink);
 +        const float height = pad::promptHeight(prompt, size * l.s);
-+        const float left = std::clamp(std::round(cx * l.s - width / 2), 1.0f, std::max(1.0f, static_cast<float>(w) - width - 1));
++        const float left = std::clamp(std::round(cx * l.s - width * anchor), 1.0f, std::max(1.0f, static_cast<float>(w) - width - 1));
 +        const float mid = std::min(cy * l.s, static_cast<float>(h) - height / 2 - 1);
 +        pad::drawPrompt(renderer, font, prompt, left, mid, size * l.s, ink);
      };
  
      // ---- the quickbar (quickBarCreate)
+@@ -668,7 +676,37 @@ void Hud::draw(SDL_Renderer* renderer, Font* font, SpriteCache& sprites, const n
+     if (qb.padPrompts && named_.bookButton && named_.bookButton->image) {
+         // (noxcpp) The book's button: what opens it on the pad, centred on its foot as the slots'.
+         if (const Sprite* sp = sprites.get(*named_.bookButton->image)) {
+-            padKey(qb.padPrompts->book, bx - 1 + sp->offsetX + sp->width / 2, by + 35 + sp->offsetY + sp->height - 2, 10);
++            // (noxcore-arkos) Beside the book, in the gap between it and the compass where only the game's floor
++            // shows: a pair stacked - the modifier over the button ("L2" over "Select"), two small glyphs right against
++            // the book, level with its middle. In a row a pair is at least 16 pixels high and some 60 wide: under the
++            // book's foot it covered the spell-set arrows, on the book the book, beside it it reached the compass.
++            const pad::PromptLabels& book = qb.padPrompts->book;
++            const float right = bx - 1 + sp->offsetX - 3;
++            const float mid = by + 35 + sp->offsetY + sp->height / 2;
++            constexpr float kSize = 9; // (padKey draws a single glyph 1.6 times this: some 14 pixels high)
++            if (book.modifier && book.button) {
++                // Two rows, centred on one line: "L2 +" (the modifier and a pair's "+": white, a dark rim), and the
++                // button under it.
++                const pad::PromptLabels top{std::nullopt, book.modifier}, bottom{std::nullopt, book.button};
++                const float topW = pad::promptWidth(font, top, kSize * 1.6f * l.s);
++                const float botW = pad::promptWidth(font, bottom, kSize * 1.6f * l.s);
++                const float arm = std::round(3.5f * l.s), t = std::max(1.0f, std::round(l.s)), gap = std::round(2 * l.s);
++                const float rowW = topW + gap + 2 * arm + t;
++                const float cx = right * l.s - std::max(rowW, botW) / 2; // (screen pixels: the column's middle)
++                const float left = cx - rowW / 2;
++                padKey(top, (left + topW / 2) / l.s, mid - 8, kSize);
++                padKey(bottom, cx / l.s, mid + 8, kSize);
++                const float px = std::round(left + topW + gap + arm), py = std::round((mid - 8) * l.s);
++                SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
++                SDL_SetRenderDrawColor(renderer, 13, 10, 8, 220);
++                const SDL_FRect rim[2] = {{px - arm - t, py - t - t / 2, 2 * arm + 2 * t, 3 * t}, {px - t - t / 2, py - arm - t, 3 * t, 2 * arm + 2 * t}};
++                SDL_RenderFillRects(renderer, rim, 2);
++                SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
++                const SDL_FRect plus[2] = {{px - arm, py - t / 2, 2 * arm, t}, {px - t / 2, py - arm, t, 2 * arm}};
++                SDL_RenderFillRects(renderer, plus, 2);
++            } else {
++                padKey(book, right, mid, kSize, 1.0f);
++            }
+         }
+     }
+     for (int i = 0; i < kSlots; ++i) {
 diff --git a/noxsdl/src/inventory.cpp b/noxsdl/src/inventory.cpp
 index 3620506..dedb61d 100644
 --- a/noxsdl/src/inventory.cpp
@@ -2527,6 +2573,18 @@ index 9fe66a4..7e65284 100644
      /// A drop-down's choices shown under it, or not; its button's text.
      void showDrop(const DropDown& d, bool open);
      void setDropText(const DropDown& d);
+diff --git a/noxsdl/src/pad/pad_bindings.cpp b/noxsdl/src/pad/pad_bindings.cpp
+index d63fb29..b85a406 100644
+--- a/noxsdl/src/pad/pad_bindings.cpp
++++ b/noxsdl/src/pad/pad_bindings.cpp
+@@ -328,6 +328,7 @@ PadConfig defaultPadConfig()
+     bind("Chat", B::DpadRight, true); // (the on-screen keyboard opens with the line)
+     bind("TeamChat", B::DpadLeft, true);
+     bind("ToggleConsole", B::RightStick, true);
++    bind("ScreenShot", B::RightStick); // (noxcore-arkos) R3: a screenshot (nox<n>.bmp in the game folder)
+     bind("MenuAccept", B::South);
+     bind("MenuBack", B::East);
+     bind("MenuBack", B::Start);
 diff --git a/noxsdl/src/pad/pad_game.cpp b/noxsdl/src/pad/pad_game.cpp
 index e7864b5..aaa967d 100644
 --- a/noxsdl/src/pad/pad_game.cpp

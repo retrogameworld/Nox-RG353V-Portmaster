@@ -497,7 +497,8 @@ void Hud::draw(SDL_Renderer* renderer, Font* font, SpriteCache& sprites, const n
     const auto textWidth = [&](const std::string& t) { return font ? font->measureGameText(t, l.s) : 0.0f; };
     // (noxcpp) A key's place with the game controller's button instead: its glyph (or the
     // modifier's and the button's), small, centred on game pixel (cx, cy).
-    const auto padKey = [&](const pad::PromptLabels& prompt, float cx, float cy, float size) {
+    // (noxcore-arkos) `anchor`: where cx is on the prompt - 0.5 its middle (the game's), 1 its right end.
+    const auto padKey = [&](const pad::PromptLabels& prompt, float cx, float cy, float size, float anchor = 0.5f) {
         static const pad::GlyphInk ink{{1, 1, 1, 1}, {0.05f, 0.04f, 0.03f, 0.85f}, {0.55f, 0.52f, 0.48f, 1}};
         // (noxcore-arkos) 1.6 times the size: at a handheld's 640 x 480 the 8-10 pixel prompts on the
         // spell slots and potions couldn't be read; a pair (L2 + Select) 1.3 times, being wider and taller.
@@ -505,7 +506,7 @@ void Hud::draw(SDL_Renderer* renderer, Font* font, SpriteCache& sprites, const n
         size *= prompt.modifier ? 1.3f : 1.6f;
         const float width = pad::promptWidth(font, prompt, size * l.s);
         const float height = pad::promptHeight(prompt, size * l.s);
-        const float left = std::clamp(std::round(cx * l.s - width / 2), 1.0f, std::max(1.0f, static_cast<float>(w) - width - 1));
+        const float left = std::clamp(std::round(cx * l.s - width * anchor), 1.0f, std::max(1.0f, static_cast<float>(w) - width - 1));
         const float mid = std::min(cy * l.s, static_cast<float>(h) - height / 2 - 1);
         pad::drawPrompt(renderer, font, prompt, left, mid, size * l.s, ink);
     };
@@ -675,7 +676,37 @@ void Hud::draw(SDL_Renderer* renderer, Font* font, SpriteCache& sprites, const n
     if (qb.padPrompts && named_.bookButton && named_.bookButton->image) {
         // (noxcpp) The book's button: what opens it on the pad, centred on its foot as the slots'.
         if (const Sprite* sp = sprites.get(*named_.bookButton->image)) {
-            padKey(qb.padPrompts->book, bx - 1 + sp->offsetX + sp->width / 2, by + 35 + sp->offsetY + sp->height - 2, 10);
+            // (noxcore-arkos) Beside the book, in the gap between it and the compass where only the game's floor
+            // shows: a pair stacked - the modifier over the button ("L2" over "Select"), two small glyphs right against
+            // the book, level with its middle. In a row a pair is at least 16 pixels high and some 60 wide: under the
+            // book's foot it covered the spell-set arrows, on the book the book, beside it it reached the compass.
+            const pad::PromptLabels& book = qb.padPrompts->book;
+            const float right = bx - 1 + sp->offsetX - 3;
+            const float mid = by + 35 + sp->offsetY + sp->height / 2;
+            constexpr float kSize = 9; // (padKey draws a single glyph 1.6 times this: some 14 pixels high)
+            if (book.modifier && book.button) {
+                // Two rows, centred on one line: "L2 +" (the modifier and a pair's "+": white, a dark rim), and the
+                // button under it.
+                const pad::PromptLabels top{std::nullopt, book.modifier}, bottom{std::nullopt, book.button};
+                const float topW = pad::promptWidth(font, top, kSize * 1.6f * l.s);
+                const float botW = pad::promptWidth(font, bottom, kSize * 1.6f * l.s);
+                const float arm = std::round(3.5f * l.s), t = std::max(1.0f, std::round(l.s)), gap = std::round(2 * l.s);
+                const float rowW = topW + gap + 2 * arm + t;
+                const float cx = right * l.s - std::max(rowW, botW) / 2; // (screen pixels: the column's middle)
+                const float left = cx - rowW / 2;
+                padKey(top, (left + topW / 2) / l.s, mid - 8, kSize);
+                padKey(bottom, cx / l.s, mid + 8, kSize);
+                const float px = std::round(left + topW + gap + arm), py = std::round((mid - 8) * l.s);
+                SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+                SDL_SetRenderDrawColor(renderer, 13, 10, 8, 220);
+                const SDL_FRect rim[2] = {{px - arm - t, py - t - t / 2, 2 * arm + 2 * t, 3 * t}, {px - t - t / 2, py - arm - t, 3 * t, 2 * arm + 2 * t}};
+                SDL_RenderFillRects(renderer, rim, 2);
+                SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+                const SDL_FRect plus[2] = {{px - arm, py - t / 2, 2 * arm, t}, {px - t / 2, py - arm, t, 2 * arm}};
+                SDL_RenderFillRects(renderer, plus, 2);
+            } else {
+                padKey(book, right, mid, kSize, 1.0f);
+            }
         }
     }
     for (int i = 0; i < kSlots; ++i) {
