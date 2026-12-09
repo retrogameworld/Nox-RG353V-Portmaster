@@ -19,11 +19,12 @@ is the easiest).
 The Windows handheld version (ASUS ROG Ally X) is its own project:
 [Nox-Windows-RogAllyX](https://github.com/retrogameworld/Nox-Windows-RogAllyX).
 
-## What's new in v1.0.2 (2026-12-07)
-- **R3 opens and closes the map** in one press (L2 + Start still does too). It no longer takes a screenshot; F12 on a
-  keyboard still does.
+## What's new in v1.0.3 (2026-12-09)
+- **A Ports menu picture** in the zip: `images/NoX Core.png` (the box, a screenshot and the logo).
 
-v1.0.1 put the spellbook's prompt beside the book and centred "Loading..."; all the releases are in
+![The Ports menu picture](docs/preview.png)
+
+v1.0.2 made R3 open and close the map. v1.0.1 put the spellbook's prompt beside the book and centred "Loading..."; all the releases are in
 [CHANGELOG.md](CHANGELOG.md).
 
 v1.0.0 was the first release: NoX Core of 2026-12-04 (`b4cbba9`) as a PortMaster port, with everything in
@@ -71,7 +72,7 @@ Works with **old PortMaster versions** too: the launcher only uses PortMaster's 
 what it detected to `noxcore/device.txt`.
 
 ## Setup
-1. **Download** **NoxRG353V_PortMaster_v1.0.0.zip** from [Releases](https://github.com/retrogameworld/Nox-RG353V-Portmaster/releases).
+1. **Download** **NoxRG353V_PortMaster_v1.0.3.zip** from [Releases](https://github.com/retrogameworld/Nox-RG353V-Portmaster/releases).
 2. **Unzip it into your ports folder**, the same folder your other ports' `.sh` files are in (on ArkOS `roms/ports`,
    or `roms2/ports` with two SD cards). You get:
    ```
@@ -87,7 +88,9 @@ what it detected to `noxcore/device.txt`.
    `C:\GOG Games\Nox`): `thing.bin`, `gamedata.bin`, `video.bag`, `video.idx`, `Audio.bag`, `Audio.idx`, `nox.csf`,
    `default.cfg` and the `maps`, `MUSIC`, `MOVIES` and `Dialog` folders. The `.exe` and `.dll` files aren't needed.
    Letter case doesn't matter. Bring your `Save` folder along to keep your saves.
-4. **Restart EmulationStation** (or update the game list): **NoX Core** appears under **Ports**.
+4. **Restart EmulationStation** (or update the game list): **NoX Core** appears under **Ports**. Its picture is
+   `images/NoX Core.png` (from the zip, in your ports folder's `images`): pick it in the entry's metadata if the list
+   doesn't show it.
 
 The first start takes a few seconds longer while it prepares the game's art; after that, levels load in a moment.
 

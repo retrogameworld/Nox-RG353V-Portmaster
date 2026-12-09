@@ -2,6 +2,10 @@
 
 What changed in each release of Nox for the RG353V (a PortMaster handheld fork of NoX Core). The newest is at the top.
 
+## v1.0.3 (2026-12-09)
+- **A Ports menu picture:** `images/NoX Core.png` (the box, a screenshot and the logo) comes in the zip, for the
+  Ports list on ArkOS. Nothing else changed: the program is v1.0.2's.
+
 ## v1.0.2 (2026-12-07)
 - **R3 opens and closes the map** in one press (L2 + Start still does too), instead of taking a screenshot. F12 on
   a keyboard still takes one (`gamedata/nox1.bmp`, `nox2.bmp`...).

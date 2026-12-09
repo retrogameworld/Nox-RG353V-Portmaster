@@ -2,7 +2,8 @@
 # Packs the release zip players download: dist/NoxRG353V_PortMaster_<version>.zip at the repository's top, to be
 # unzipped straight into a ports folder:
 #   NoX Core.sh, noxcore/ (the program, its fonts, languages and mod, the shaders, the settings' defaults, the
-#   updater, readme, licences, VERSION, an empty gamedata/ with what to put in it).
+#   updater, readme, licences, VERSION, an empty gamedata/ with what to put in it), images/NoX Core.png (the
+#   Ports menu picture).
 # Needs source/rg353v/dist from build-noxcore.sh. The version is port/noxcore/VERSION.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -16,6 +17,7 @@ STAGE=$(mktemp -d)
 mkdir -p "$STAGE/noxcore"
 cp "$HERE/port/NoX Core.sh" "$STAGE/"
 cp -r "$HERE/port/noxcore/." "$STAGE/noxcore/"
+[ -d "$HERE/port/images" ] && cp -r "$HERE/port/images" "$STAGE/"   # the Ports menu picture (images/NoX Core.png)
 cp -r "$DIST/." "$STAGE/noxcore/"
 sed -i 's/\r$//' "$STAGE"/*.sh "$STAGE"/noxcore/*.sh
 chmod 755 "$STAGE"/*.sh "$STAGE/noxcore/noxcore"
