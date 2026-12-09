@@ -60,6 +60,7 @@
 #include "player_art.hpp"
 #include "predicted_drop.hpp"
 #include "snapshot_pacing.hpp"
+#include "startup_black.hpp"
 #include "window_density.hpp"
 #if NOX_PRIVATE_TOOLS
 #include "dev_hooks.hpp"
@@ -407,6 +408,7 @@ void showLegal(App& app)
         startMainMenu(app);
         return;
     }
+    app.menus->setStartUpBlack(false); // ((noxcpp) the legal screen ends the start-up's black)
     if (app.audio) {
         app.audio->music(14);
     }
@@ -842,6 +844,10 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
     }
 
     SDL_SetAppMetadata("NoX Core", nox::version(), nullptr);
+    // (noxcpp) An input method's text being composed (Chinese pinyin, Japanese kana) comes to us
+    // (SDL_EVENT_TEXT_EDITING) and is drawn in the field at its caret (ime.hpp); its candidate
+    // window stays the system's.
+    SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SDL_Log("SDL_Init failed: %s", SDL_GetError());
         return SDL_APP_FAILURE;
@@ -1313,7 +1319,9 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
             } else if (automated) {
                 updateGate(*app, [app] { padModeStart(*app, [app] { startMainMenu(*app); }); }); // ((noxcpp) after the update check)
             } else {
-                // ((noxcpp) the update check's offers first: updater.hpp; then a pad there: which to play with)
+                // ((noxcpp) the update check's offers first: updater.hpp; then a pad there: which to play with;
+                // black till the legal screen, but for those questions: startup_black.hpp)
+                app->menus->setStartUpBlack(true);
                 updateGate(*app, [app] { padModeStart(*app, [app] { startUp(*app); }); });
             }
             app->menus->queueClicks(std::move(opts.menuClicks));
@@ -1396,9 +1404,16 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
          event->key.key == SDLK_MUTE)) {
         return SDL_APP_CONTINUE;
     }
+    // ((noxcpp) Escape, or the pad's B or Start, skips the update check's wait: told from the event as
+    // SDL gave it, before the pads' layer below makes it another or nobody's.)
+    const bool skipsUpdateWait = updateWaitSkips(*app, *event);
     // (noxcpp) The game controllers first: the pads kept, the device in use; a pad button's edge
     // for the bindings below (or, with a menu up, its MenuBack as Escape: the event is that key's).
     const std::optional<pad::PadEdge> padEdge = padEventFirst(*app, *event);
+    if (skipsUpdateWait) {
+        skipUpdateWait(*app);
+        return SDL_APP_CONTINUE;
+    }
     if (padModeEvent(*app, *event)) {
         return SDL_APP_CONTINUE; // ((noxcpp) the question which to play with, or the mouse in the pad's mode)
     }
@@ -1607,7 +1622,12 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
                 return SDL_APP_CONTINUE;
             }
         }
-        if (app->replay->handleEvent(*app, *event) || padEdge) {
+        // (a pad's buttons are all the replay's: Start leaves, the rest do nothing)
+        if (padEdge) {
+            app->replay->handlePad(*app, *padEdge);
+            return SDL_APP_CONTINUE;
+        }
+        if (app->replay->handleEvent(*app, *event)) {
             return SDL_APP_CONTINUE;
         }
         if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN || event->type == SDL_EVENT_MOUSE_BUTTON_UP) {
@@ -2054,12 +2074,19 @@ SDL_AppResult menusFrame(App& app, bool shotReady)
         return SDL_APP_CONTINUE; // a game was just chosen (another's: the join's wait from the next frame)
     }
     beginFrame(app);
+    // ((noxcpp) Till the legal screen, black but for what asks something (startup_black.hpp): the menus
+    // draw only the updater's box then, and the pointer only comes with something to answer.)
+    const StartUpShown startUpParts = startUpShown(app.menus->startUpBlack(), app.menus->dialogUp(), padModeAsking(app));
     SDL_SetRenderDrawColor(app.renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
     SDL_RenderClear(app.renderer);
     if (app.legal) {
         app.legal->draw(app.renderer, app.camera.viewWidth, app.camera.viewHeight);
     } else if (!app.padModeThen) { // ((noxcpp) the start-up's question which to play with: on black, before anything)
         app.menus->draw(app.renderer, app.camera.viewWidth, app.camera.viewHeight);
+    }
+    if (const auto notice = updateWaitNotice(app, SDL_GetTicks())) {
+        // ((noxcpp) the update check's wait, past a moment: said, its dots moving, so it doesn't look stuck)
+        app.menus->drawNotice(app.renderer, app.camera.viewWidth, app.camera.viewHeight, notice->text, notice->steady);
     }
     if (app.options) {
         app.options->draw(app.renderer, app.camera.viewWidth, app.camera.viewHeight);
@@ -2071,7 +2098,7 @@ SDL_AppResult menusFrame(App& app, bool shotReady)
         app.controllerWindow->draw(app.renderer, app.camera.viewWidth, app.camera.viewHeight);
     }
     if (const float scale = menuSparkScale(static_cast<float>(app.camera.viewWidth), static_cast<float>(app.camera.viewHeight));
-        scale > 0) {
+        scale > 0 && startUpParts.pointer) {
         // The pointer's sparks (mainloop) in the menus' 640 x 480, over everything but the
         // pointer itself. (None while the output has no area: a minimised window.)
         if (!app.shellSparks) {
@@ -2118,9 +2145,11 @@ SDL_AppResult menusFrame(App& app, bool shotReady)
     drawOsk(app); // ((noxcpp) the pad's on-screen keyboard, while it's up)
     drawPadModeAsk(app); // ((noxcpp) which to play with, while it's asked)
     // The menus' pointer, at their 640 x 480 layout's scale.
-    drawCursor(app, CursorType::Select,
-               std::min(static_cast<float>(app.camera.viewWidth) / 640.0f,
-                        static_cast<float>(app.camera.viewHeight) / 480.0f));
+    if (startUpParts.pointer) {
+        drawCursor(app, CursorType::Select,
+                   std::min(static_cast<float>(app.camera.viewWidth) / 640.0f,
+                            static_cast<float>(app.camera.viewHeight) / 480.0f));
+    }
     if (!app.legal) {
         app.menus->drawOverAll(app.renderer, app.camera.viewWidth, app.camera.viewHeight); // the credits' fades
     }
@@ -2582,7 +2611,7 @@ void drawWorld(App& app, std::vector<MapView::SceneSprite>& extra, const std::se
     }
     if (app.lighting) {
             const auto frame = app.live ? gameFrame(app)
-                                     : clockFrame();
+                                     : viewerFrame(app);
         // The camera centre is the local player in a live game.
         const Rgb ambient = app.ambient.value_or(app.view->ambientAt(app.camera.x, app.camera.y));
         app.light.build(app.view3d.worldCamera(app.camera), weather ? weather->ambient(ambient) : ambient, frameLights(app, liveCodes), frame);
@@ -2592,7 +2621,9 @@ void drawWorld(App& app, std::vector<MapView::SceneSprite>& extra, const std::se
         auto& blockers = app.sightBlockerList;
         blockers.clear();
         sightBlockers(app, blockers); // (the live ones, then the map's)
-        app.view->sightBlockers(blockers, app.live ? &liveCodes : nullptr);
+        // (The map's near enough to matter, each numbered as in the whole list.)
+        const std::array<float, 4> blockerArea = SightMap::blockerArea(app.camera);
+        app.view->sightBlockers(blockers, app.live ? &liveCodes : nullptr, &blockerArea);
         // The eye: the view's centre (which holds the shake the camera took) plus the shake as
         // the scene draw swings it before working out the sight, so a shaken view keeps the
         // eye within a unit of the player.
@@ -3062,8 +3093,9 @@ SDL_AppResult SDL_AppIterate(void* appstate)
         warmLook(*app);
         markFrame(*app, 3);
         if (app->view) {
-            app->view->setDoorAngles(client.world().game().doorAngles);
-            app->view->setStatics(client.world().game().statics);
+            const auto& game = client.world().game();
+            app->view->setDoorAngles(game.doorAngles, game.doorAnglesChanged);
+            app->view->setStatics(game.statics, game.staticsChanged);
             app->view->setQuestLocks((client.world().game().gameFlags & 0x1000u) != 0);
         }
         // (A stock server rounds our own place to even units; a noxcpp one, that answered our

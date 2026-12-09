@@ -2,6 +2,15 @@
 
 What changed in each release of Nox for the RG353V (a PortMaster handheld fork of NoX Core). The newest is at the top.
 
+## v1.0.4 (2026-12-09)
+- **NoX Core of 2026-12-08** (`46b8d1b`) merged in: 16 upstream changes since `b4cbba9`, among them Simplified
+  Chinese, Korean and Russian game text on any install, the language files in one sectioned format (the zip's
+  `lang/` is the new one), the Han fonts for Chinese, faster server and client lookups, map sound loops found by every
+  search, Replays on Multiplay's screen, a black start-up until the legal screen. The one overlap with this port's
+  changes (the start of the event handler: the volume buttons, NoX Core's new update-check skip) keeps both.
+  NoX Core's in-client updater stays off on the handheld (it needs a release's `updateloc.txt`; the port has its
+  own L1 updater). The changes patch is now `changes-vs-noxcore-46b8d1b.patch`.
+
 ## v1.0.3 (2026-12-09)
 - **A Ports menu picture:** `images/NoX Core.png` (the box, a screenshot and the logo) comes in the zip, for the
   Ports list on ArkOS. Nothing else changed: the program is v1.0.2's.

@@ -15,7 +15,7 @@ index 7b87dfa..8e1e925 100644
  #endif
  }
 diff --git a/noxsdl/CMakeLists.txt b/noxsdl/CMakeLists.txt
-index 92e10e0..a621698 100644
+index 4f56afc..2a4da37 100644
 --- a/noxsdl/CMakeLists.txt
 +++ b/noxsdl/CMakeLists.txt
 @@ -91,6 +91,8 @@ add_executable(noxsdl WIN32
@@ -28,7 +28,7 @@ index 92e10e0..a621698 100644
      src/gpu_shader_code.cpp
      src/gpu_shaders.cpp
 diff --git a/noxsdl/src/app.hpp b/noxsdl/src/app.hpp
-index 3edd27e..3ba5b7a 100644
+index 03cadbc..eb7105e 100644
 --- a/noxsdl/src/app.hpp
 +++ b/noxsdl/src/app.hpp
 @@ -36,6 +36,8 @@
@@ -93,7 +93,7 @@ index 3edd27e..3ba5b7a 100644
      std::vector<float> worldDrawTimes; ///< --frame-stats: the 2D world draw's time on this thread, ms
      std::uint64_t frameStatsSince = 0;
      std::uint64_t lastPresentNs = 0;
-@@ -873,6 +914,7 @@ struct App {
+@@ -877,6 +918,7 @@ struct App {
          SDL_FPoint pos{}, step{}, target{};
          std::uint32_t frames = 0; ///< client frames (30 a second) since it started
          bool burst = false;
@@ -101,7 +101,7 @@ index 3edd27e..3ba5b7a 100644
      };
      std::optional<AwardFlight> flight;
      /// The quiet ability awards (MSG_REPORT_ABILITY_AWARD without 0x80, which fill no slot) the
-@@ -983,6 +1025,16 @@ void applyMouse(App& app);
+@@ -990,6 +1032,16 @@ void applyMouse(App& app);
  void handMouseTo(App& app, MouseOwner owner);
  void setOtherUnits(App& app);
  void preloadMap(App& app, const std::string& name);
@@ -118,7 +118,7 @@ index 3edd27e..3ba5b7a 100644
  void preloadSession(App& app);
  void applyExtras(App& app, const OptionsWindow::Extras& e);
  void applyFonts(App& app);
-@@ -1224,6 +1276,9 @@ void runGameTests(App& app, bool inGame);
+@@ -1231,6 +1283,9 @@ void runGameTests(App& app, bool inGame);
  bool saveScreenshot(App& app);
  void beginFrame(App& app);
  void endFrame(App& app);
@@ -129,11 +129,11 @@ index 3edd27e..3ba5b7a 100644
  SDL_AppResult showMovie(App& app, bool shotReady);
  
 diff --git a/noxsdl/src/app_settings.cpp b/noxsdl/src/app_settings.cpp
-index a9d747b..13645db 100644
+index ea5b39c..4c0c9e0 100644
 --- a/noxsdl/src/app_settings.cpp
 +++ b/noxsdl/src/app_settings.cpp
-@@ -12,9 +12,13 @@
- #include "noxcore/things/object_class.hpp"
+@@ -13,9 +13,13 @@
+ #include "noxcore/util/text.hpp"
  
  #include <algorithm>
 +#include <vector>
@@ -146,7 +146,7 @@ index a9d747b..13645db 100644
  #include <utility>
  
  namespace fs = std::filesystem;
-@@ -188,6 +192,12 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
+@@ -191,6 +195,12 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
              e.serverMapVote = on;
          } else if (name == "ExactMaths") {
              e.exactMaths = on;
@@ -159,7 +159,7 @@ index a9d747b..13645db 100644
          } else if (name == "UpdateCheck") {
              e.updateCheck = on;
          } else if (name == "RecordGames") {
-@@ -243,7 +253,7 @@ void saveExtras(const App& app, const OptionsWindow::Extras& e)
+@@ -246,7 +256,7 @@ void saveExtras(const App& app, const OptionsWindow::Extras& e)
          << "\nHDImages = " << e.hdImages << "\nOriginalFonts = " << e.originalFonts << "\nGamma = " << e.gamma << "\nMouseAccel = " << e.mouseAccel
          << "\nMouseSpeed = " << e.mouseSpeed << "\nMouseSpeed3D = " << e.mouseSpeed3D << "\nKillFeed = " << e.killFeed << "\nDisplay = " << e.display
          << "\nVSync = " << e.vsync << "\nServerUpdateRate = " << e.serverUpdateRate
@@ -168,7 +168,7 @@ index a9d747b..13645db 100644
          << "\nWeatherEffects = " << e.weather << "\nCharactersModeOnlyHost = " << e.charactersModeOnlyHost
          << "\nCharactersModeOnlyJoin = " << e.charactersModeOnlyJoin << "\nCharactersModeOnlyLocal = " << e.charactersModeOnlyLocal << "\nCsfText = "
          << (e.csfText == OptionsWindow::Extras::kCsfTextCp1251   ? (e.csfShift >= 0 ? "cp1251:" + std::to_string(e.csfShift) : std::string("cp1251"))
-@@ -275,7 +285,7 @@ OptionsWindow::Extras currentExtras(const App& app)
+@@ -281,7 +291,7 @@ OptionsWindow::Extras currentExtras(const App& app)
  {
      OptionsWindow::Extras e;
      e.frameRate = app.showFps;
@@ -177,7 +177,7 @@ index a9d747b..13645db 100644
      e.perPixelLight = app.light.perPixel();
      e.smoothEffects = fxdraw::smoothOn();
      e.hdSpellFx = fxdraw::spellFxOn();
-@@ -299,6 +309,12 @@ OptionsWindow::Extras currentExtras(const App& app)
+@@ -307,6 +317,12 @@ OptionsWindow::Extras currentExtras(const App& app)
      e.serverMapVote = app.serverMapVote;
      e.exactMaths = app.exactMaths;
      e.updateCheck = app.updateCheck;
@@ -190,7 +190,7 @@ index a9d747b..13645db 100644
      e.updateLocation = app.updatePackaged;
      e.recordGames = app.recordGames;
      e.setAccessibility(a11y::current());
-@@ -470,12 +486,128 @@ void setOtherUnits(App& app)
+@@ -478,12 +494,128 @@ void setOtherUnits(App& app)
  
  /// The map's own images queued for the HD decoders and kept till the next map (SpriteCache::beginMap):
  /// as a map loads, and when the HD images are turned on in one.
@@ -319,7 +319,7 @@ index a9d747b..13645db 100644
      }
  }
  
-@@ -490,6 +622,9 @@ void preloadSession(App& app)
+@@ -498,6 +630,9 @@ void preloadSession(App& app)
          SDL_Log("session images: %zu HD (%s), listed in %.1f ms", images.images.size(), counts.c_str(),
                  static_cast<double>(SDL_GetTicksNS() - start) / 1e6);
          app.sprites->beginSession(images);
@@ -329,7 +329,7 @@ index a9d747b..13645db 100644
      }
  }
  
-@@ -502,6 +637,13 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
+@@ -510,6 +645,13 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
      app.serverMapVote = e.serverMapVote;
      app.exactMaths = e.exactMaths;
      app.updateCheck = e.updateCheck; // (read at start: a change counts from the next)
@@ -343,7 +343,7 @@ index a9d747b..13645db 100644
      app.recordGames = e.recordGames; // ((noxcpp) from the next game joined)
      // ((noxcpp) The accessibility options, at once: read as the HUD, the text and the colours are drawn.)
      a11y::current() = {a11y::interfacePercent(e.interfaceSize), a11y::textPercent(e.textSize), e.colourBlind, e.subtitles};
-@@ -556,6 +698,7 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
+@@ -565,6 +707,7 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
      app.csfText = e.csfText; // (taken at start, with nox.csf: applyTextCodepage)
      app.csfShift = e.csfShift;
      app.language = e.language; // (taken at start: applyLanguage)
@@ -409,7 +409,7 @@ index 83d37ab..f6922d1 100644
  {
      dialog_.stop();
 diff --git a/noxsdl/src/audio.hpp b/noxsdl/src/audio.hpp
-index e2cc1f9..7f7aad7 100644
+index 6a41727..b9e9bcf 100644
 --- a/noxsdl/src/audio.hpp
 +++ b/noxsdl/src/audio.hpp
 @@ -32,6 +32,8 @@
@@ -472,7 +472,7 @@ index e2cc1f9..7f7aad7 100644
      /// Something is being said.
      bool dialogBusy() const { return dialog_.busy(); }
  
-@@ -174,6 +210,13 @@ private:
+@@ -177,6 +213,13 @@ private:
      GameSounds sounds_; ///< (the engine reads its table)
      nox::audio::SoundEngine engine_;
      nox::audio::MusicPlayer music_;
@@ -486,7 +486,7 @@ index e2cc1f9..7f7aad7 100644
      nox::audio::DialogPlayer dialog_;
      Switches on_;
      std::deque<nox::client::AudioCue> cues_;
-@@ -194,6 +237,7 @@ private:
+@@ -197,6 +240,7 @@ private:
      std::uint32_t rate_ = 48000;
      std::int32_t fxVolume_ = 0x4000; ///< (FXVolume: a mod UI's sounds')
      bool log_ = false;
@@ -1657,10 +1657,10 @@ index 0ae82dc..0742365 100644
      app.summon->setSound([&app](std::uint32_t id) { uiSound(app, id); });
      startBook(app);
 diff --git a/noxsdl/src/gui.cpp b/noxsdl/src/gui.cpp
-index 351db38..4cd2a7b 100644
+index d342fb5..1351dd2 100644
 --- a/noxsdl/src/gui.cpp
 +++ b/noxsdl/src/gui.cpp
-@@ -452,10 +452,20 @@ void Gui::drawNav(Painter& p)
+@@ -461,10 +461,20 @@ void Gui::drawNav(Painter& p)
      if (!f || std::ranges::find(candidates, f) == candidates.end()) {
          return;
      }
@@ -1747,10 +1747,10 @@ index 2e71ad1..a13e529 100644
      }
      for (int i = 0; i < kSlots; ++i) {
 diff --git a/noxsdl/src/inventory.cpp b/noxsdl/src/inventory.cpp
-index 3620506..dedb61d 100644
+index b778174..77d5d80 100644
 --- a/noxsdl/src/inventory.cpp
 +++ b/noxsdl/src/inventory.cpp
-@@ -625,6 +625,17 @@ void Inventory::drawDoll(SDL_Renderer* r, const nox::client::World& world, std::
+@@ -628,6 +628,17 @@ void Inventory::drawDoll(SDL_Renderer* r, const nox::client::World& world, std::
      }
  }
  
@@ -1768,7 +1768,7 @@ index 3620506..dedb61d 100644
  void Inventory::draw(SDL_Renderer* r, const nox::client::World& world, std::uint16_t us, int w, int h,
                       SDL_FPoint mouse)
  {
-@@ -654,8 +665,11 @@ void Inventory::draw(SDL_Renderer* r, const nox::client::World& world, std::uint
+@@ -657,8 +668,11 @@ void Inventory::draw(SDL_Renderer* r, const nox::client::World& world, std::uint
              return false;
          }
          static const pad::GlyphInk ink{{1, 1, 1, 1}, {0.05f, 0.04f, 0.03f, 0.85f}, {0.55f, 0.52f, 0.48f, 1}};
@@ -1781,7 +1781,7 @@ index 3620506..dedb61d 100644
          return true;
      };
      // Ammo and charges (ours, not the game's blue): white and bold, the font drawn twice a pixel
-@@ -1218,6 +1232,11 @@ bool Inventory::mouseUp(float x, float y, int w, int h, const nox::client::World
+@@ -1221,6 +1235,11 @@ bool Inventory::mouseUp(float x, float y, int w, int h, const nox::client::World
              toggleIdentify();
              return true;
          }
@@ -1793,7 +1793,7 @@ index 3620506..dedb61d 100644
          return state_ == 2 && contains(x, y, w, h);
      }
      const Drag d = *drag_;
-@@ -1557,6 +1576,10 @@ bool Inventory::padAccept(const PadSpot& spot, int w, int h, SDL_Point ground, c
+@@ -1560,6 +1579,10 @@ bool Inventory::padAccept(const PadSpot& spot, int w, int h, SDL_Point ground, c
              toggleIdentify(); // the magnifier
              return true;
          }
@@ -1805,7 +1805,7 @@ index 3620506..dedb61d 100644
      case PadSpotKind::Journal:
      case PadSpotKind::Secondary:
 diff --git a/noxsdl/src/inventory.hpp b/noxsdl/src/inventory.hpp
-index 0d2001c..c4de04e 100644
+index 1feaecc..920ee10 100644
 --- a/noxsdl/src/inventory.hpp
 +++ b/noxsdl/src/inventory.hpp
 @@ -128,6 +128,9 @@ public:
@@ -1828,7 +1828,7 @@ index 0d2001c..c4de04e 100644
  
      /// Mouse in output pixels. `toWorld` maps a point to world coordinates (for drops). Returns
      /// whether the inventory (or the weapon panel) took the event.
-@@ -339,6 +345,7 @@ private:
+@@ -342,6 +348,7 @@ private:
      std::map<std::uint16_t, std::uint32_t> filed_;
      /// clientSetAltWeapon(0) (the client's secondary weapon none, the server told).
      std::function<void()> clearSecondary_;
@@ -1837,7 +1837,7 @@ index 0d2001c..c4de04e 100644
      int slide_ = -225;    ///< the panel's top
      int scroll_ = 0;      ///< tray scroll in pixels, 0-850
 diff --git a/noxsdl/src/main.cpp b/noxsdl/src/main.cpp
-index ff4260f..ec5031e 100644
+index 637b796..fbd7b14 100644
 --- a/noxsdl/src/main.cpp
 +++ b/noxsdl/src/main.cpp
 @@ -57,6 +57,7 @@
@@ -1847,8 +1847,8 @@ index ff4260f..ec5031e 100644
 +#include "player_art.hpp"
  #include "predicted_drop.hpp"
  #include "snapshot_pacing.hpp"
- #include "window_density.hpp"
-@@ -180,6 +181,9 @@ void syncLiveMap(App& app)
+ #include "startup_black.hpp"
+@@ -181,6 +182,9 @@ void syncLiveMap(App& app)
      if (client.mapName().empty() || client.mapLoads() == app.liveMapLoads) {
          return;
      }
@@ -1858,7 +1858,7 @@ index ff4260f..ec5031e 100644
      const auto path = app.live->mapPath();
      if (!path) {
          return; // still downloading
-@@ -213,6 +217,61 @@ void syncLiveMap(App& app)
+@@ -214,6 +218,61 @@ void syncLiveMap(App& app)
      }
  }
  
@@ -1920,7 +1920,7 @@ index ff4260f..ec5031e 100644
  /// Whether the map just loaded is still held back this frame (App::mapHeld): till the session's
  /// and its own HD images are in (SpriteCache::preloading) and the HD floor in view is composited,
  /// at most kMapHoldMs (then the rest are made as they're first drawn, still in HD). Without the
-@@ -224,6 +283,9 @@ void holdMap(App& app)
+@@ -225,6 +284,9 @@ void holdMap(App& app)
      constexpr std::uint64_t kOriginalsMs = 8;
      app.mapHeld = false;
      if (app.mapHeldSinceMs == 0 || !app.sprites) {
@@ -1930,7 +1930,7 @@ index ff4260f..ec5031e 100644
          return;
      }
      const std::uint64_t held = SDL_GetTicks() - app.mapHeldSinceMs;
-@@ -240,11 +302,20 @@ void holdMap(App& app)
+@@ -241,11 +303,20 @@ void holdMap(App& app)
                          : app.view->prefetchOriginals(at, *app.sprites, SDL_GetTicksNS() + kOriginalsMs * 1000000)) ||
                    waiting;
      }
@@ -1951,7 +1951,7 @@ index ff4260f..ec5031e 100644
      } else {
          app.mapHeld = true;
      }
-@@ -282,6 +353,14 @@ void speech(App& app)
+@@ -283,6 +354,14 @@ void speech(App& app)
      if (!app.audio || !app.live || !app.strings) {
          return;
      }
@@ -1966,7 +1966,7 @@ index ff4260f..ec5031e 100644
      const auto& world = app.live->client().world();
      std::string id;
      if (world.dialog().open) {
-@@ -805,6 +884,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
+@@ -811,6 +890,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
      }
      SDL_Log("renderer: %s", SDL_GetRendererName(app->renderer));
      SDL_SetRenderVSync(app->renderer, 1); // (Options' VSync and Display follow from noxcore.cfg: applyExtras)
@@ -1974,7 +1974,7 @@ index ff4260f..ec5031e 100644
  
      try {
          const fs::path& gameDir = app->gameDir;
-@@ -821,6 +901,29 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
+@@ -827,6 +907,29 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
          app->sprites = std::make_unique<SpriteCache>(app->renderer, *app->bag);
          app->sprites->setPlaceholders(app->hdPlaceholders);
          app->shaders = GpuShaders::create(app->renderer); // (only on the GPU renderer)
@@ -2004,7 +2004,7 @@ index ff4260f..ec5031e 100644
          if (app->shaders) {
              app->sprites->setMaterialShader(app->shaders->material(), app->shaders->materialSplit());
              app->sprites->setPendingShader(app->shaders->pending()); // (a map editor session's pending edits)
-@@ -1285,6 +1388,14 @@ void pressWithHand(App& app, std::uint32_t code, Act act)
+@@ -1293,6 +1396,14 @@ void pressWithHand(App& app, std::uint32_t code, Act act)
  SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
  {
      auto* app = static_cast<App*>(appstate);
@@ -2016,10 +2016,10 @@ index ff4260f..ec5031e 100644
 +         event->key.key == SDLK_MUTE)) {
 +        return SDL_APP_CONTINUE;
 +    }
-     // (noxcpp) The game controllers first: the pads kept, the device in use; a pad button's edge
-     // for the bindings below (or, with a menu up, its MenuBack as Escape: the event is that key's).
-     const std::optional<pad::PadEdge> padEdge = padEventFirst(*app, *event);
-@@ -2710,6 +2821,23 @@ void drawGameHud(App& app)
+     // ((noxcpp) Escape, or the pad's B or Start, skips the update check's wait: told from the event as
+     // SDL gave it, before the pads' layer below makes it another or nobody's.)
+     const bool skipsUpdateWait = updateWaitSkips(*app, *event);
+@@ -2741,6 +2852,23 @@ void drawGameHud(App& app)
              ui->drawHud(app, app.renderer, modeHud);
          }
      }
@@ -2043,7 +2043,7 @@ index ff4260f..ec5031e 100644
      if (app.inventory && app.renderGui && (hudPieces || app.inventory->isOpen())) {
          // (Shut, it's the weapon panel and the buffs' row: HUD pieces.)
          app.inventory->setMulticlass(client.multiclass());
-@@ -2786,6 +2914,7 @@ void runConsoleScript(App& app)
+@@ -2817,6 +2945,7 @@ void runConsoleScript(App& app)
  SDL_AppResult SDL_AppIterate(void* appstate)
  {
      auto* app = static_cast<App*>(appstate);
@@ -2051,7 +2051,7 @@ index ff4260f..ec5031e 100644
      LocalHost::pumpRetired(); // (hosts that left their game, gone once their players acked)
      tickHost(*app);
      checkSession(*app); // (a map editor session's client side)
-@@ -2824,6 +2953,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
+@@ -2855,6 +2984,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
      if (app->audio) {
          app->audio->update();
      }
@@ -2059,7 +2059,7 @@ index ff4260f..ec5031e 100644
      std::vector<MapView::SceneSprite> extra;
      std::vector<SDL_FPoint> markers;
      std::vector<HealthBar> healthBars;
-@@ -2873,6 +3003,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
+@@ -2904,6 +3034,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
              capturePlayTest(*app, false);
          }
          app->live->update();
@@ -2067,16 +2067,16 @@ index ff4260f..ec5031e 100644
          if (app->sessionLeaveAtMs != 0 && app->editSession && SDL_GetTicks() >= app->sessionLeaveAtMs) {
              app->sessionLeaveAtMs = 0;
              SDL_Log("(test) the session's game left, as its Quit menu's Leave");
-@@ -2928,6 +3059,8 @@ SDL_AppResult SDL_AppIterate(void* appstate)
+@@ -2959,6 +3090,8 @@ SDL_AppResult SDL_AppIterate(void* appstate)
          syncLiveMap(*app);
          syncWalls(*app);
          holdMap(*app);
 +        warmLook(*app);
 +        markFrame(*app, 3);
          if (app->view) {
-             app->view->setDoorAngles(client.world().game().doorAngles);
-             app->view->setStatics(client.world().game().statics);
-@@ -2965,7 +3098,17 @@ SDL_AppResult SDL_AppIterate(void* appstate)
+             const auto& game = client.world().game();
+             app->view->setDoorAngles(game.doorAngles, game.doorAnglesChanged);
+@@ -2997,7 +3130,17 @@ SDL_AppResult SDL_AppIterate(void* appstate)
                      app->audio->cue(cue);
                  }
              }
@@ -2095,7 +2095,7 @@ index ff4260f..ec5031e 100644
          } else {
              for (const auto& cue : client.takeAudio()) { // silent: the gestures still show
                  if (cue.kind == nox::client::AudioCue::Kind::SpellChant && app->chant) {
-@@ -2973,6 +3116,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
+@@ -3005,6 +3148,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
                  }
              }
          }
@@ -2103,7 +2103,7 @@ index ff4260f..ec5031e 100644
          bookEvents(*app);
          if (app->flight) {
              // A frame of the flight per client frame (bookDrawFn draws it: 30 a second), by the wall
-@@ -3092,7 +3236,20 @@ SDL_AppResult SDL_AppIterate(void* appstate)
+@@ -3124,7 +3268,20 @@ SDL_AppResult SDL_AppIterate(void* appstate)
              // The fades, bars and briefings' client frames (cinematics.hpp).
              // (Held: a movie playing, the map held for its HD images; the black's watch waits.)
              const bool held = app->mapHeld || (app->movie && app->movie->active());
@@ -2125,7 +2125,7 @@ index ff4260f..ec5031e 100644
          }
          chooseCursor(*app, inGame);
      } else {
-@@ -3124,12 +3281,18 @@ SDL_AppResult SDL_AppIterate(void* appstate)
+@@ -3156,12 +3313,18 @@ SDL_AppResult SDL_AppIterate(void* appstate)
      // world that frame (one game frame's time, however long the game's clock stands: white_flash.hpp).
      const bool whiteFlash = app->live && app->effects->whiteFlash(SDL_GetTicks(), app->view && worldShown);
      const std::uint8_t clear = whiteFlash ? 255 : 0;
@@ -2144,7 +2144,7 @@ index ff4260f..ec5031e 100644
      // Drawables without art yet (players: PlayerDraw isn't decoded) as markers.
      SDL_SetRenderDrawColor(app->renderer, 255, 220, 64, SDL_ALPHA_OPAQUE);
      for (const auto& m : markers) {
-@@ -3282,7 +3445,16 @@ SDL_AppResult SDL_AppIterate(void* appstate)
+@@ -3314,7 +3477,16 @@ SDL_AppResult SDL_AppIterate(void* appstate)
          // only it; a fade's black over it hid the bar for the whole download.
          app->cinematics->drawOverAll(app->renderer, app->camera.viewWidth, app->camera.viewHeight);
      }
@@ -2161,7 +2161,7 @@ index ff4260f..ec5031e 100644
  
      // A screenshot run: the shot saved, then a game is left (the viewer just ends).
      if (shotReady && app->shotSequence > 1) {
-@@ -3353,6 +3525,10 @@ void SDL_AppQuit(void* appstate, SDL_AppResult /*result*/)
+@@ -3385,6 +3557,10 @@ void SDL_AppQuit(void* appstate, SDL_AppResult /*result*/)
          app->view3d.releaseGpu(); // (its depth pass's GPU objects: on the renderer's device, gone below)
          app->bloom.reset();
          app->shaders.reset(); // before the renderer and its GPU device go
@@ -2327,10 +2327,10 @@ index 28e3bd5..d95ebc1 100644
      }
      if (counts) {
 diff --git a/noxsdl/src/map_view.hpp b/noxsdl/src/map_view.hpp
-index 09f0edd..4671a66 100644
+index e1df289..c9bf5a7 100644
 --- a/noxsdl/src/map_view.hpp
 +++ b/noxsdl/src/map_view.hpp
-@@ -446,6 +446,10 @@ public:
+@@ -468,6 +468,10 @@ public:
      /// server sends included.
      SpriteCache::MapImages preloadList(const nox::map::MapFile& map, ThingArt& art, SpriteCache& sprites,
                                         std::string name) const;
@@ -2341,7 +2341,7 @@ index 09f0edd..4671a66 100644
      /// The HD floor round `camera`'s view asked for from the sprite cache's workers, nothing
      /// drawn (while the map is held back, so its first frame has them). Returns whether any in
      /// view is still on its way.
-@@ -686,6 +690,8 @@ private:
+@@ -749,6 +753,8 @@ private:
  /// icons, then the interface's art (the pack's HD images nothing in thing.bin names, smallest
  /// first, the loading screens left out: noxsdl doesn't show them). `counts` (if given) gets how many
  /// of each, for the log.
@@ -2351,10 +2351,10 @@ index 09f0edd..4671a66 100644
                                       std::string* counts = nullptr);
  
 diff --git a/noxsdl/src/menus.cpp b/noxsdl/src/menus.cpp
-index 997edf0..6f2d66d 100644
+index 996edb5..b4f90bd 100644
 --- a/noxsdl/src/menus.cpp
 +++ b/noxsdl/src/menus.cpp
-@@ -480,6 +480,21 @@ void Menus::enter(State s)
+@@ -483,6 +483,21 @@ void Menus::enter(State s)
          const std::string campaign = solo_ ? soloCampaignTitle() : std::string();
          // (In the strip the places use: a solo screen has no places.)
          addCampaignLine(def, campaign, kCharPlacesRect.x, kCharPlacesRect.y, kCharPlacesRect.w, kCharPlacesRect.h);
@@ -2377,10 +2377,10 @@ index 997edf0..6f2d66d 100644
              // (noxcpp: where the selected character was last played, above the lists; under the
              // buttons, when the game is a mode's, the switch between every character and that
 diff --git a/noxsdl/src/options_window.cpp b/noxsdl/src/options_window.cpp
-index 5ed266b..128d373 100644
+index afc0237..419cdc3 100644
 --- a/noxsdl/src/options_window.cpp
 +++ b/noxsdl/src/options_window.cpp
-@@ -52,7 +52,13 @@ constexpr std::int32_t kAdvancedTemplate = 2040; // Render GUI: the checkbox nox
+@@ -57,7 +57,13 @@ constexpr std::int32_t kAdvancedTemplate = 2040; // Render GUI: the checkbox nox
  constexpr std::int32_t kFrameRate = 2900, kBloom = 2901, kPerPixelLight = 2902, kSmoothEffects = 2903, kHdSpellFx = 2904,
                         kHdImages = 2905, kMouseAccel = 2906, kKillFeed = 2907, kVsync = 2908, kExactMaths = 2909,
                         kOriginalFonts = 2960, kUpdateCheck = 2961, kRecordGames = 2962, kColourBlind = 2963,
@@ -2395,7 +2395,7 @@ index 5ed266b..128d373 100644
  /// Those switches in the order they're stacked: their label (not a string-table id) and the
  /// Extras field each turns on and off.
  using Extras = OptionsWindow::Extras;
-@@ -61,19 +67,19 @@ struct Switch {
+@@ -66,19 +72,19 @@ struct Switch {
      nox::l10n::Key label;
      bool Extras::*field;
  };
@@ -2419,7 +2419,7 @@ index 5ed266b..128d373 100644
      {kRecordGames, NOX_TRK("options.switch.record_games", "Record Games"), &Extras::recordGames},
      {kColourBlind, NOX_TRK("options.switch.colour_blind", "Colour-Blind Colours"), &Extras::colourBlind},
      {kSubtitles, NOX_TRK("options.switch.subtitles", "Subtitles"), &Extras::subtitles},
-@@ -114,7 +120,7 @@ constexpr int kPageTop = 3 + kTabHeight + 2; // the pages' first row, under the
+@@ -119,7 +125,7 @@ constexpr int kPageTop = 3 + kTabHeight + 2; // the pages' first row, under the
  int pageOf(std::int32_t id)
  {
      return id == 2012 || id == 2016 || id == kAdvancedTemplate || id == kFrameRate || id == kHdSpellFx || id == kExactMaths ||
@@ -2428,7 +2428,7 @@ index 5ed266b..128d373 100644
                     id == kColourBlind || id == kSubtitles || id == kInterfaceLabel || id == kInterfaceSlider || id == kTextLabel ||
                     id == kTextSlider
                 ? 1
-@@ -175,7 +181,8 @@ std::string_view extraTooltip(std::int32_t id)
+@@ -180,7 +186,8 @@ std::string_view extraTooltip(std::int32_t id)
                        "The frame rate and frame time in the top right\n(with Smooth Motion, its delay too).");
      case kBloom:
          return NOX_TR("options.tip.bloom",
@@ -2438,7 +2438,7 @@ index 5ed266b..128d373 100644
      case kPerPixelLight:
          return NOX_TR("options.tip.pixel_light",
                        "Lights shade every pixel, smoothly.\n+ Smooth lighting with no blocky edges.\n- Off: the original's coarser light grid.");
-@@ -187,7 +194,13 @@ std::string_view extraTooltip(std::int32_t id)
+@@ -192,7 +199,13 @@ std::string_view extraTooltip(std::int32_t id)
                        "- Off: the original's pixel shapes.\n"
                        "The poison cloud and Force Field are HD FX\n"
                        "(on the More page).");
@@ -2453,7 +2453,7 @@ index 5ed266b..128d373 100644
          return NOX_TR("options.tip.hd_spell_fx",
                        "Spells drawn anew in place of the original's sprites:\n"
                        "the poison cloud as soft billowing clouds and Force Field\n"
-@@ -261,6 +274,11 @@ std::string_view extraTooltip(std::int32_t id)
+@@ -266,6 +279,11 @@ std::string_view extraTooltip(std::int32_t id)
      case kKillFeed:
          return NOX_TR("options.tip.kill_feed",
                        "Who killed whom and with what, centred at the top of the\nscreen for a few seconds, as the original shows it.\nOff: in the console only.");
@@ -2465,7 +2465,7 @@ index 5ed266b..128d373 100644
      case kMouseAccel:
          return NOX_TR("options.tip.mouse_accel",
                        "Windows' pointer speed and acceleration (Enhance Pointer\n"
-@@ -289,6 +307,15 @@ std::string_view extraTooltip(std::int32_t id)
+@@ -294,6 +312,15 @@ std::string_view extraTooltip(std::int32_t id)
                        "The game's text in Nox-style fonts: the original's letters,\n"
                        "drawn smooth with Use HD Images.\n"
                        "Off: Caudex, a book face, with Noto Sans for what it lacks.");
@@ -2481,7 +2481,7 @@ index 5ed266b..128d373 100644
      case kUpdateCheck:
          return NOX_TR("options.tip.update_check",
                        "At start, asks the NoX Core site whether a newer release\n"
-@@ -409,12 +436,13 @@ void OptionsWindow::setSizeTexts()
+@@ -419,12 +446,13 @@ void OptionsWindow::setSizeTexts()
  }
  
  // The drop-downs: their label, button and first choice's ids, their names, and the Extras field.
@@ -2497,7 +2497,7 @@ index 5ed266b..128d373 100644
      }};
      return kDrops;
  }
-@@ -760,7 +788,8 @@ void OptionsWindow::open(const nox::config::Config& config, bool inGame, const E
+@@ -869,7 +897,8 @@ void OptionsWindow::open(const nox::config::Config& config, bool inGame, const E
      }
      for (const auto& [id, label] : {std::pair{kSmoothLabel, NOX_TRC("options.label.smoothing", "Smoothing")},
                                      std::pair{kDisplayLabel, NOX_TRC("options.label.display", "Display")},
@@ -2507,7 +2507,7 @@ index 5ed266b..128d373 100644
          if (gui::Window* w = advanced_->find(id)) {
              w->text = label;
          }
-@@ -768,7 +797,7 @@ void OptionsWindow::open(const nox::config::Config& config, bool inGame, const E
+@@ -877,7 +906,7 @@ void OptionsWindow::open(const nox::config::Config& config, bool inGame, const E
      // ((noxcpp) The labels beside a list or slider, on both pages, one line each in the small font
      // alike, whatever their lengths: none falls to the small font by its length while the one
      // beside it stays large.)
@@ -2516,7 +2516,7 @@ index 5ed266b..128d373 100644
          if (gui::Window* w = advanced_->find(id)) {
              w->oneLine = true;
              w->largeFont = false;
-@@ -875,9 +904,10 @@ void OptionsWindow::open(const nox::config::Config& config, bool inGame, const E
+@@ -986,9 +1015,10 @@ void OptionsWindow::open(const nox::config::Config& config, bool inGame, const E
      }
      setSizeTexts();
      setExtraEnabled(kHdImages, extras_.hdAvailable); // greyed without an image pack
@@ -2530,7 +2530,7 @@ index 5ed266b..128d373 100644
              setExtraEnabled(id, false); // they need the GPU renderer's shaders (off with --no-gpu)
          }
      }
-@@ -1072,9 +1102,9 @@ bool OptionsWindow::onMessage(int message, gui::Window& from)
+@@ -1183,9 +1213,9 @@ bool OptionsWindow::onMessage(int message, gui::Window& from)
          inAdvanced = inAdvanced || w == advanced_;
      }
      if (message == gui::Hover) {
@@ -2544,10 +2544,10 @@ index 5ed266b..128d373 100644
      }
      if (message != gui::Clicked) {
 diff --git a/noxsdl/src/options_window.hpp b/noxsdl/src/options_window.hpp
-index 9fe66a4..7e65284 100644
+index 0d78193..c258d89 100644
 --- a/noxsdl/src/options_window.hpp
 +++ b/noxsdl/src/options_window.hpp
-@@ -106,6 +106,14 @@ public:
+@@ -116,6 +116,14 @@ public:
          /// (updater.hpp), on by default; greyed without updateLocation (a package's updateloc.txt).
          bool updateCheck = true;
          bool updateLocation = false;
@@ -2562,7 +2562,7 @@ index 9fe66a4..7e65284 100644
          /// (noxcpp) Record Games (replay_file.hpp): every game played recorded into the replays
          /// folder; off unless set.
          bool recordGames = false;
-@@ -217,8 +225,8 @@ private:
+@@ -227,8 +235,8 @@ private:
          std::span<const nox::l10n::Key> names;
          int Extras::*value;
      };
@@ -3196,10 +3196,10 @@ index 41b7318..c032e2a 100644
      std::map<std::int32_t, Entry> sprites_;
      std::map<std::pair<std::int32_t, std::uint32_t>, Entry> mono_; ///< (image, 0xRRGGBB)
 diff --git a/noxsdl/src/text.cpp b/noxsdl/src/text.cpp
-index 3b4fc31..d82898c 100644
+index e17f4cb..b808987 100644
 --- a/noxsdl/src/text.cpp
 +++ b/noxsdl/src/text.cpp
-@@ -230,6 +230,24 @@ std::pair<float, float> Font::inkSpan(std::string_view utf8, int pixelSize)
+@@ -273,6 +273,24 @@ std::pair<float, float> Font::inkSpan(std::string_view utf8, int pixelSize)
      return {top, bottom};
  }
  
@@ -3225,10 +3225,10 @@ index 3b4fc31..d82898c 100644
  {
      return onGameCell_ ? (cell_.rows + 1) / cell_.rows : lineHeight(100) / 100.0f;
 diff --git a/noxsdl/src/text.hpp b/noxsdl/src/text.hpp
-index ae35a97..b61f93f 100644
+index ea0161e..51f0728 100644
 --- a/noxsdl/src/text.hpp
 +++ b/noxsdl/src/text.hpp
-@@ -109,6 +109,9 @@ public:
+@@ -133,6 +133,9 @@ public:
      /// (noxcpp) How far below a line's top a string's ink starts and ends (its glyphs' drawn pixels),
      /// for centring a short label on a point in any face; {0, 0} for no ink.
      std::pair<float, float> inkSpan(std::string_view utf8, int pixelSize);

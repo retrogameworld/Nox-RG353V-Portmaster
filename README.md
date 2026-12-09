@@ -19,6 +19,13 @@ is the easiest).
 The Windows handheld version (ASUS ROG Ally X) is its own project:
 [Nox-Windows-RogAllyX](https://github.com/retrogameworld/Nox-Windows-RogAllyX).
 
+## What's new in v1.0.4 (2026-12-09)
+- **NoX Core of 2026-12-08** (`46b8d1b`), 16 changes newer than v1.0.3's (`b4cbba9`), with all of this port's own
+  changes on top. Among NoX Core's: game text in **Simplified Chinese**, **Korean** and **Russian** on any install,
+  the language files in one sectioned format, faster lookups in the server and client (indexes and grids), map
+  sound loops found by every search, Replays moved to Multiplay's screen, and a black start-up until the legal
+  screen. NoX Core's own updater stays off here (the port keeps its L1 updater).
+
 ## What's new in v1.0.3 (2026-12-09)
 - **A Ports menu picture** in the zip: `images/NoX Core.png` (the box, a screenshot and the logo).
 
@@ -72,7 +79,7 @@ Works with **old PortMaster versions** too: the launcher only uses PortMaster's 
 what it detected to `noxcore/device.txt`.
 
 ## Setup
-1. **Download** **NoxRG353V_PortMaster_v1.0.3.zip** from [Releases](https://github.com/retrogameworld/Nox-RG353V-Portmaster/releases).
+1. **Download** **NoxRG353V_PortMaster_v1.0.4.zip** from [Releases](https://github.com/retrogameworld/Nox-RG353V-Portmaster/releases).
 2. **Unzip it into your ports folder**, the same folder your other ports' `.sh` files are in (on ArkOS `roms/ports`,
    or `roms2/ports` with two SD cards). You get:
    ```
@@ -174,14 +181,14 @@ PC monitor.
 - NoX Core's Pixel Light and Smooth Spell FX stay greyed out (Vulkan only).
 
 ## Planned
-- More devices tested; NoX Core's newer changes (after 2026-12-04) merged in.
+- More devices tested; NoX Core's newer changes merged in as they come.
 
 ## How it works
 NoX Core is written for desktop PCs: Windows and Linux, a fast CPU, a Vulkan or Direct3D GPU, a desktop window.
 A handheld like the RG353V has none of that: a 1.8 GHz four-core Cortex-A55, a Mali-G52 that speaks only OpenGL ES,
 2 GB of memory shared with the GPU, no desktop at all, and on ArkOS a 2019 Ubuntu base. This is what it took. Every
 change is marked `(noxcore-arkos)` in the source; the full difference from NoX Core is
-[`source/rg353v/changes-vs-noxcore-b4cbba9.patch`](source/rg353v/changes-vs-noxcore-b4cbba9.patch).
+[`source/rg353v/changes-vs-noxcore-46b8d1b.patch`](source/rg353v/changes-vs-noxcore-46b8d1b.patch).
 
 ### Building NoX Core for a 2019 handheld system
 - **A cross compiler made for the device's system.** NoX Core is C++20 (it uses `<format>`), which needs GCC 13 or
