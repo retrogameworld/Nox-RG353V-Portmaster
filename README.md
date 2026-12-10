@@ -19,6 +19,17 @@ is the easiest).
 The Windows handheld version (ASUS ROG Ally X) is its own project:
 [Nox-Windows-RogAllyX](https://github.com/retrogameworld/Nox-Windows-RogAllyX).
 
+## What's new in v1.0.5 (2026-12-10)
+- **NoX Core of 2026-12-09** (`ce4ca0e`), 8 changes newer than v1.0.4's (`46b8d1b`), with all of this port's own
+  changes on top. Among NoX Core's:
+  - **Attack once per press**, as in the original game: holding **R2** swings once; press again to swing again.
+    Staffs that keep casting (Chain Lightning, the Oblivion Orb) still keep going from one press.
+  - **Smoother movement** and no more wobbling decorations.
+  - **The spellbook award smooth at 60 FPS** is now part of NoX Core itself: this port's fix, sent to NoX Core as a
+    pull request and merged by its author with a clean-up on top. The port now uses NoX Core's version.
+  - For mods: `nox.control` reads a player's current control, `nox.setLevel` takes levels 1-127, and the control
+    codes are named as the original client sends them.
+
 ## What's new in v1.0.4 (2026-12-09)
 - **NoX Core of 2026-12-08** (`46b8d1b`), 16 changes newer than v1.0.3's (`b4cbba9`), with all of this port's own
   changes on top. Among NoX Core's: game text in **Simplified Chinese**, **Korean** and **Russian** on any install,
@@ -58,7 +69,6 @@ v1.0.0 was the first release: NoX Core of 2026-12-04 (`b4cbba9`) as a PortMaster
 | Save / load lists | the time wraps; highlight stops short of the box | date and time on one line; highlight fills the row (in game and in the main menu) |
 | Skipping logos and chapter pictures | B only | A or B |
 | Captain's speech, first sounds, music | start under the chapter picture or "Loading..." | wait until the level is shown |
-| Spellbook award | jitters at 60 FPS | smooth at 60 FPS; sparks drawn in batches |
 | Volume buttons | count as key presses; no volume shown | a volume bar in the game's style; not taken as keys |
 | Updating | download a new version | hold **L1** while starting NoX Core |
 
@@ -79,7 +89,7 @@ Works with **old PortMaster versions** too: the launcher only uses PortMaster's 
 what it detected to `noxcore/device.txt`.
 
 ## Setup
-1. **Download** **NoxRG353V_PortMaster_v1.0.4.zip** from [Releases](https://github.com/retrogameworld/Nox-RG353V-Portmaster/releases).
+1. **Download** **NoxRG353V_PortMaster_v1.0.5.zip** from [Releases](https://github.com/retrogameworld/Nox-RG353V-Portmaster/releases).
 2. **Unzip it into your ports folder**, the same folder your other ports' `.sh` files are in (on ArkOS `roms/ports`,
    or `roms2/ports` with two SD cards). You get:
    ```
@@ -188,7 +198,7 @@ NoX Core is written for desktop PCs: Windows and Linux, a fast CPU, a Vulkan or 
 A handheld like the RG353V has none of that: a 1.8 GHz four-core Cortex-A55, a Mali-G52 that speaks only OpenGL ES,
 2 GB of memory shared with the GPU, no desktop at all, and on ArkOS a 2019 Ubuntu base. This is what it took. Every
 change is marked `(noxcore-arkos)` in the source; the full difference from NoX Core is
-[`source/rg353v/changes-vs-noxcore-46b8d1b.patch`](source/rg353v/changes-vs-noxcore-46b8d1b.patch).
+[`source/rg353v/changes-vs-noxcore-ce4ca0e.patch`](source/rg353v/changes-vs-noxcore-ce4ca0e.patch).
 
 ### Building NoX Core for a 2019 handheld system
 - **A cross compiler made for the device's system.** NoX Core is C++20 (it uses `<format>`), which needs GCC 13 or
@@ -315,7 +325,8 @@ shown; nothing plays under "Loading...".
 The award's sparkles and flying icon are stepped 30 times a second, so at 60 FPS each position showed twice. They're
 now drawn between their steps (measured from the frame they were stepped to), the trail's sparks thrown one at each
 step and one halfway, and all the glows drawn before all the dots: drawn one by one, a burst plus its trails was
-thousands of GPU draws a frame on OpenGL ES 2.
+thousands of GPU draws a frame on OpenGL ES 2. Since v1.0.5 this is part of NoX Core itself: it went to NoX Core
+as a pull request and its author merged it.
 
 ### The volume bar
 Handheld firmwares change the volume themselves and can't draw over a game. NoX Core now watches the volume buttons

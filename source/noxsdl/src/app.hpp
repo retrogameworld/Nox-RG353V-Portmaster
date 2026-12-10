@@ -918,7 +918,7 @@ struct App {
         SDL_FPoint pos{}, step{}, target{};
         std::uint32_t frames = 0; ///< client frames (30 a second) since it started
         bool burst = false;
-        bool halfSparked = true; ///< (noxcore-arkos) this step's second trail spark thrown halfway (drawFlight)
+        bool halfSparked = true; ///< the step's second trail spark thrown (drawFlight, halfway)
     };
     std::optional<AwardFlight> flight;
     /// The quiet ability awards (MSG_REPORT_ABILITY_AWARD without 0x80, which fill no slot) the
@@ -1018,6 +1018,7 @@ void uiSound(App& app, std::uint32_t id, int volume = 100);
 gui::Resources guiResources(App& app);
 void playMovie(App& app, const std::string& name, movies::Skip skip, std::function<void()> next);
 std::uint32_t clockFrame();
+float clockBetween(std::uint32_t frame);
 std::uint32_t viewerFrame(const App& app);
 
 // app_settings.cpp
@@ -1152,7 +1153,9 @@ void fxDemo(App& app, std::uint32_t frame, std::vector<MapView::SceneSprite>& ex
 /// no HD water.
 void feedWaterRipples(App& app);
 void soundLoops(App& app, const std::set<std::uint32_t>& liveCodes);
-std::vector<LightSource> frameLights(App& app, const std::set<std::uint32_t>& liveCodes);
+/// This frame's lights: the map's near `around` (null: the light map's own area, the view's), the
+/// effects', the modes' and the drawables'.
+std::vector<LightSource> frameLights(App& app, const std::set<std::uint32_t>& liveCodes, const Camera* around = nullptr);
 
 // overlays.cpp
 void drawFps(App& app);

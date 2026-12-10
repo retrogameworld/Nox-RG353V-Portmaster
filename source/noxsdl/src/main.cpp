@@ -61,6 +61,7 @@
 #include "predicted_drop.hpp"
 #include "snapshot_pacing.hpp"
 #include "startup_black.hpp"
+#include "view3d_app.hpp"
 #include "window_density.hpp"
 #if NOX_PRIVATE_TOOLS
 #include "dev_hooks.hpp"
@@ -2529,13 +2530,14 @@ std::optional<SDL_AppResult> joinWaitFrame(App& app, bool shotReady)
     return std::nullopt;
 }
 
-/// This frame's input to the server: facing the cursor or moving to it, Action held, the spells' target
+/// This frame's input to the server: facing the cursor or moving to it, Action pressed, the spells' target
 /// flag turned while InvertSpellTarget is held, and where the cursor is.
 void sendGameInput(App& app)
 {
     auto& client = app.live->client();
     // Turn to the cursor (moving there while MoveForward's binding is held: the right button),
-    // Action while its binding is held (the left button: swing, or use what's there), and
+    // Action when its binding goes down (the left button: swing, or use what's there; once a
+    // press, held or not, as the game's client sends it), and
     // tell the server where the cursor is: aimed spells go there, and it runs or walks by it.
     // (The controls by their place in the game's table, looked up once.)
     static const int kAction = InputBindings::control("Action");
@@ -2564,7 +2566,7 @@ void sendGameInput(App& app)
         }
     }
     app.running = moving;
-    client.setAttack(keysFree && app.input && app.input->held(kAction));
+    client.holdAction(keysFree && app.input && app.input->held(kAction)); // (sent once a press: holdAction)
     {
         // InvertSpellTarget held: the set's spells turned on or off
         // us while it's down, and back when it's let go.
@@ -2663,22 +2665,8 @@ void drawWorld(App& app, std::vector<MapView::SceneSprite>& extra, const std::se
         app.minimap->observe(app.live->client().world(), app.camera, sight); // obelisks seen
     }
     if (app.view3d.active()) {
-        // The world in first person (view3d.hpp); the HUD and windows draw over it. The ring
-        // under what the crosshair is on, on its floor (only while it aims).
-        app.view3d.setRing(app.view3d.looking() ? hoverRing(app) : std::nullopt);
-        static const int kActionControl = InputBindings::control("Action"); // (its place in the control table)
-        // In a game, release builds hold it to the 2D view's sight: nothing it hides (behind
-        // sight blockers, past the screen's edge) is drawn in 3D either.
-#ifdef NOX_NO_TEST_COMMANDS
-        const SightMap* sight3d = sight;
-#else
-        const SightMap* sight3d = app.view3dSight ? sight : nullptr;
-#endif
-        app.view3d.draw({app.renderer, *app.view, *app.sprites, app.camera, light, extra,
-                          app.live ? &liveCodes : nullptr, app.live ? &app.live->client() : nullptr,
-                          app.art.get(), &app.modifiers,
-                          app.live ? app.interpolator.gameTime() : static_cast<double>(SDL_GetTicks()) * 30 / 1000,
-                          app.input && app.input->held(kActionControl), app.effects.get(), sight3d});
+        // The world in first person (view3d_app.hpp); the HUD and windows draw over it.
+        drawWorld3D(app, light, extra, liveCodes, sight);
     } else {
         const std::uint64_t worldDrawStart = app.frameStats ? SDL_GetTicksNS() : 0;
         app.view->drawFloor(app.renderer, app.camera, *app.sprites, light, sight);
