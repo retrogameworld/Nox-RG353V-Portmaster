@@ -66,6 +66,10 @@ void restoreFromSaveLocation(Server& server);
 /// GUI's summon order set: orderUnitLocal), its console cleared; chat bubbles
 /// cleared, "Savegame.c:GameLoaded". False where the exe's fails.
 bool loadSoloGame(Server& server, const SoloSaveOptions& options, std::string_view name);
+/// (noxcore-arkos) The host's enchantments as a loaded game saved them (World::loadedHostBuffs,
+/// Player.buffs' lines) put back on the host player: called once the load's map is in.
+struct Fight;
+void giveLoadedHostBuffs(Fight& fight, std::string_view text);
 
 /// Plr_LoadClientPlayerData by the host's own client (World::hostClient: none, true):
 /// `plr`'s client sections read (HostClient::loadClientSections), the GUI's summon order set on

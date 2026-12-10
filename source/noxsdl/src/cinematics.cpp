@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <fstream>
 
 namespace noxsdl {
 
@@ -1870,7 +1871,12 @@ bool Cinematics::saveClientSections(const std::filesystem::path& plr, const nox:
             music.stack.push_back({e.extra, e.position, e.track, e.volume});
         }
     }
-    return nox::client::solo_saves::appendClientSections(plr, gui, written, music);
+    const bool appended = nox::client::solo_saves::appendClientSections(plr, gui, written, music);
+    if (appended && hooks_.mapShown) {
+        // (noxcore-arkos) The map open or not, beside Player.plr (the save's copy takes it along).
+        std::ofstream(plr.parent_path() / "Player.minimap", std::ios::trunc) << (hooks_.mapShown() ? 1 : 0) << "\n";
+    }
+    return appended;
 }
 
 bool Cinematics::loadClientSections(const std::filesystem::path& plr, nox::server::HostClient::ClientLoad& out)
@@ -1924,6 +1930,13 @@ bool Cinematics::loadClientSections(const std::filesystem::path& plr, nox::serve
         }
     } catch (const std::exception&) {
         return false;
+    }
+    // (noxcore-arkos) The map as it was saved (a save made before this has no Player.minimap: left as it is).
+    if (std::ifstream in(plr.parent_path() / "Player.minimap"); in && hooks_.showMap) {
+        int shown = 0;
+        if (in >> shown) {
+            hooks_.showMap(shown != 0);
+        }
     }
     return true;
 }

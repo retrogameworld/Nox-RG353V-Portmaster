@@ -36,6 +36,7 @@
 #pragma once
 
 #include "noxcore/map/sections.hpp"
+#include "noxcore/map/xfer.hpp"
 #include "noxcore/server/world.hpp"
 
 #include <cstdint>
@@ -67,4 +68,14 @@ struct Fight;
 /// its poison (version 0x40, setSomePoisonData). For the map's things in its
 /// order, right after the load (the exe: as each record is read).
 void readLoadedEnchantments(Fight& fight);
+
+/// (noxcore-arkos) A thing's enchantments as MonsterXfer writes them (XFer_ReadMonsterBuffs' write: the
+/// write order, power, frames left, the Shield's strength). A solo save keeps the host player's beside its
+/// Player.plr (Player.buffs: the .plr has no place for them), so a load gives them back.
+map::xfer::Buffs enchantmentsOf(World& world, const ServerObject& o);
+/// (noxcore-arkos) Enchantments put back on a thing as readLoadedEnchantments does a monster's: each one's
+/// spell cast on it at its power, then its frames left, the Shield's strength. `spellless` also puts on
+/// those no spell gives (Treading Lightly's sneak, burning, detecting, ethereal: buffApplyTo), which a
+/// monster's read skips; never the crown (a network game's flag carrier).
+void putEnchantmentsBack(Fight& fight, ServerObject& o, const map::xfer::Buffs& buffs, bool spellless = false);
 } // namespace nox::server

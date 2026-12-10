@@ -19,6 +19,18 @@ is the easiest).
 The Windows handheld version (ASUS ROG Ally X) is its own project:
 [Nox-Windows-RogAllyX](https://github.com/retrogameworld/Nox-Windows-RogAllyX).
 
+## What's new in v1.0.6 (2026-12-10)
+- **Saved games come back exactly as you left them.** Until now, loading a save closed the map, took off every
+  buff (Force Field, Haste, the protections, Treading Lightly...) and cured poison: a free cure. Now a save also
+  keeps:
+  - **the map**, open or closed;
+  - **every enchantment on your character**, good or bad, with the time it had left (and the Force Field's
+    remaining strength), for every class;
+  - **poison**, at the same level.
+
+  It works for loading in a game and from the character screen. Saves made before v1.0.6 don't hold this, so they
+  still load the old way.
+
 ## What's new in v1.0.5 (2026-12-10)
 - **NoX Core of 2026-12-09** (`ce4ca0e`), 8 changes newer than v1.0.4's (`46b8d1b`), with all of this port's own
   changes on top. Among NoX Core's:
@@ -66,6 +78,7 @@ v1.0.0 was the first release: NoX Core of 2026-12-04 (`b4cbba9`) as a PortMaster
 | "Use a controller?" | asked at every start | answered by the launcher: controller mode unless a USB / Bluetooth keyboard or mouse is connected |
 | Quitting | several presses of Select + Start | one press |
 | Inventory's map square | drawn, but does nothing | opens and closes the map |
+| Loading a saved game | the map closed, every buff and poison gone | as it was saved: the map, the character's enchantments with their time left, poison |
 | Save / load lists | the time wraps; highlight stops short of the box | date and time on one line; highlight fills the row (in game and in the main menu) |
 | Skipping logos and chapter pictures | B only | A or B |
 | Captain's speech, first sounds, music | start under the chapter picture or "Loading..." | wait until the level is shown |
@@ -89,7 +102,7 @@ Works with **old PortMaster versions** too: the launcher only uses PortMaster's 
 what it detected to `noxcore/device.txt`.
 
 ## Setup
-1. **Download** **NoxRG353V_PortMaster_v1.0.5.zip** from [Releases](https://github.com/retrogameworld/Nox-RG353V-Portmaster/releases).
+1. **Download** **NoxRG353V_PortMaster_v1.0.6.zip** from [Releases](https://github.com/retrogameworld/Nox-RG353V-Portmaster/releases).
 2. **Unzip it into your ports folder**, the same folder your other ports' `.sh` files are in (on ArkOS `roms/ports`,
    or `roms2/ports` with two SD cards). You get:
    ```

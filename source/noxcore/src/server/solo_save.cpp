@@ -28,6 +28,7 @@
 #include <cstring>
 #include <fstream>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -335,6 +336,11 @@ bool loadSoloGame(Server& server, const SoloSaveOptions& options, std::string_vi
         if (!loadPlayerData(fight, *host, bytes)) {
             return false;
         }
+        {
+            // (noxcore-arkos) The enchantments it was saved with, given back once the map is in.
+            std::ifstream in(options.gameDir / "Save" / "WORKING" / "Player.buffs");
+            world.loadedHostBuffs.assign(std::istreambuf_iterator<char>(in), {});
+        }
         // The map it was saved on (Player->SaveNameBuf), from WORKING.
         const auto& saved = host->player->savedMapName;
         const std::string map(saved.data(), strnlen(saved.data(), saved.size()));
@@ -355,6 +361,34 @@ bool loadSoloGame(Server& server, const SoloSaveOptions& options, std::string_vi
     world.gameFlags &= ~0x8000000u;
     world.savedGameLoadedAt = server.clock().frame();
     return loaded;
+}
+
+void giveLoadedHostBuffs(Fight& fight, std::string_view text)
+{
+    ServerObject* host = hostPlayer(fight.world);
+    if (!host) {
+        return;
+    }
+    map::xfer::Buffs buffs;
+    unsigned poison = 0;
+    int poisonTimer = 0;
+    std::istringstream lines{std::string(text)};
+    for (std::string line; std::getline(lines, line);) {
+        std::istringstream in(line);
+        map::xfer::Buffs::Buff b;
+        unsigned power = 0;
+        if (line.starts_with("POISON ")) {
+            in >> b.enchantment >> poison >> poisonTimer;
+        } else if (in >> b.enchantment >> power >> b.timer >> b.shieldHealth) {
+            b.power = static_cast<std::uint8_t>(std::min(power, 255u));
+            buffs.buffs.push_back(std::move(b));
+        }
+    }
+    putEnchantmentsBack(fight, *host, buffs, true);
+    if (poison != 0) {
+        fight.setPoison(*host, static_cast<int>(std::min(poison, 255u))); // (and its "poisoned" status)
+        host->poisonTimer = static_cast<std::int16_t>(poisonTimer);
+    }
 }
 
 std::optional<fs::path> savedMapCopy(const fs::path& gameDir, std::string_view exitMap)
@@ -520,6 +554,23 @@ bool saveSoloGameAs(Server& server, const SoloSaveOptions& options, std::string_
     if (!player::character_store::writeEnciphered(plr, bytes)) {
         return saveFailed(name, pathUtf8(plr) + " couldn't be written");
     }
+    {
+        // (noxcore-arkos) The host's enchantments beside it (Player.buffs: a line each, name power
+        // frames-left shield-strength); none: no file. A load gives them back (giveLoadedHostBuffs).
+        const map::xfer::Buffs buffs = enchantmentsOf(world, *host);
+        std::error_code ec;
+        if (buffs.buffs.empty() && host->poison == 0) {
+            fs::remove(working / "Player.buffs", ec);
+        } else {
+            std::ofstream out(working / "Player.buffs", std::ios::trunc);
+            for (const auto& b : buffs.buffs) {
+                out << b.enchantment << ' ' << static_cast<unsigned>(b.power) << ' ' << b.timer << ' ' << b.shieldHealth << '\n';
+            }
+            if (host->poison != 0) {
+                out << "POISON " << static_cast<unsigned>(host->poison) << ' ' << host->poisonTimer << '\n'; // its level, frames to the next hurt
+            }
+        }
+    }
     // The host's own client's sections appended (the client's: its File Info's stage set just
     // before, the held File Info's bit 8 cleared, its save window's flag never being set).
     std::optional<bool> client;
@@ -628,12 +679,15 @@ bool copy(const fs::path& gameDir, std::string_view from, std::string_view to)
     {
         // (noxcpp) The character's mod places beside it (client/mod_bars.hpp: a campaign mod's
         // own) go with it, or none when it has none; neither ever fails the copy.
-        const fs::path placesFrom = src / "Player.modbars";
-        const fs::path placesTo = dst / "Player.modbars";
-        if (fs::is_regular_file(placesFrom, ec)) {
-            fs::copy_file(placesFrom, placesTo, fs::copy_options::overwrite_existing, ec);
-        } else {
-            fs::remove(placesTo, ec);
+        // (noxcore-arkos) And the map's open or shut as the client saved it (Player.minimap).
+        for (const char* side : {"Player.modbars", "Player.minimap", "Player.buffs"}) {
+            const fs::path placesFrom = src / side;
+            const fs::path placesTo = dst / side;
+            if (fs::is_regular_file(placesFrom, ec)) {
+                fs::copy_file(placesFrom, placesTo, fs::copy_options::overwrite_existing, ec);
+            } else {
+                fs::remove(placesTo, ec);
+            }
         }
     }
     if (!fs::is_directory(src, ec)) {

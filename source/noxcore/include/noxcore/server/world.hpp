@@ -2101,6 +2101,9 @@ public:
     /// load asks no AUTOSAVE, and clears it; the frame the last load ran.
     bool loadingSavedGame = false;
     std::uint32_t savedGameLoadedAt = 0;
+    /// (noxcore-arkos) A loaded game's Player.buffs (the host's enchantments when it was saved), given
+    /// back once the load's map is in (solo_save.hpp giveLoadedHostBuffs); empty: none.
+    std::string loadedHostBuffs;
     /// The host's choice of mode (the game settings' mode bits; setupMode may change it).
     std::uint32_t chosenMode = GameFlag::Arena;
     /// The flags on the map.

@@ -2934,6 +2934,16 @@ void GameHost::soloHostIn(std::uint32_t extent)
     loadSentPlayerData(f, *host, saveServerSent(bytes));
     if (ServerObject* h = server_.world().byExtent(extent)) {
         loadHostClientSections(server_.world(), *h, options_.hostPlayerFile);
+        if (!options_.startFromSave.empty()) {
+            // (noxcore-arkos) A game started from a save (the character screen's Load): the host's
+            // enchantments as it was saved (Player.buffs beside the save's Player.plr), after the load's reset.
+            std::ifstream in(options_.hostPlayerFile.parent_path() / "Player.buffs");
+            const std::string text{std::istreambuf_iterator<char>(in), {}};
+            if (!text.empty()) {
+                Fight g = server_.fight();
+                giveLoadedHostBuffs(g, text);
+            }
+        }
     }
 }
 

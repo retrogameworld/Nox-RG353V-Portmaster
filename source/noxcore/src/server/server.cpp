@@ -277,6 +277,12 @@ void Server::loadMapKeeping(const map::MapFile& map, World* old, std::string_vie
     if (old && world_.cameByExit) {
         creaturesFollowExit();
     }
+    // (noxcore-arkos) A loaded game's host enchantments, as it was saved (Player.buffs), once the map
+    // change's player reset (mapChangePlayer: unitClearBuffs) is done.
+    if (old && !old->loadedHostBuffs.empty()) {
+        Fight f = fight();
+        giveLoadedHostBuffs(f, old->loadedHostBuffs);
+    }
     // A solo game's map loaded (not a saved game's: with the loads): an AUTOSAVE asked for, 30
     // frames on.
     if ((world_.gameFlags & GameFlag::Solo) && !world_.loadingSavedGame) { // (mapLoadRequired)

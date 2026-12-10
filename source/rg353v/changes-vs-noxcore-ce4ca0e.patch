@@ -1,3 +1,59 @@
+diff --git a/noxcore/include/noxcore/server/object_save.hpp b/noxcore/include/noxcore/server/object_save.hpp
+index d31cea4..406aca3 100644
+--- a/noxcore/include/noxcore/server/object_save.hpp
++++ b/noxcore/include/noxcore/server/object_save.hpp
+@@ -36,6 +36,7 @@
+ #pragma once
+ 
+ #include "noxcore/map/sections.hpp"
++#include "noxcore/map/xfer.hpp"
+ #include "noxcore/server/world.hpp"
+ 
+ #include <cstdint>
+@@ -67,4 +68,14 @@ struct Fight;
+ /// its poison (version 0x40, setSomePoisonData). For the map's things in its
+ /// order, right after the load (the exe: as each record is read).
+ void readLoadedEnchantments(Fight& fight);
++
++/// (noxcore-arkos) A thing's enchantments as MonsterXfer writes them (XFer_ReadMonsterBuffs' write: the
++/// write order, power, frames left, the Shield's strength). A solo save keeps the host player's beside its
++/// Player.plr (Player.buffs: the .plr has no place for them), so a load gives them back.
++map::xfer::Buffs enchantmentsOf(World& world, const ServerObject& o);
++/// (noxcore-arkos) Enchantments put back on a thing as readLoadedEnchantments does a monster's: each one's
++/// spell cast on it at its power, then its frames left, the Shield's strength. `spellless` also puts on
++/// those no spell gives (Treading Lightly's sneak, burning, detecting, ethereal: buffApplyTo), which a
++/// monster's read skips; never the crown (a network game's flag carrier).
++void putEnchantmentsBack(Fight& fight, ServerObject& o, const map::xfer::Buffs& buffs, bool spellless = false);
+ } // namespace nox::server
+diff --git a/noxcore/include/noxcore/server/solo_save.hpp b/noxcore/include/noxcore/server/solo_save.hpp
+index 5db5db4..aa48027 100644
+--- a/noxcore/include/noxcore/server/solo_save.hpp
++++ b/noxcore/include/noxcore/server/solo_save.hpp
+@@ -66,6 +66,10 @@ void restoreFromSaveLocation(Server& server);
+ /// GUI's summon order set: orderUnitLocal), its console cleared; chat bubbles
+ /// cleared, "Savegame.c:GameLoaded". False where the exe's fails.
+ bool loadSoloGame(Server& server, const SoloSaveOptions& options, std::string_view name);
++/// (noxcore-arkos) The host's enchantments as a loaded game saved them (World::loadedHostBuffs,
++/// Player.buffs' lines) put back on the host player: called once the load's map is in.
++struct Fight;
++void giveLoadedHostBuffs(Fight& fight, std::string_view text);
+ 
+ /// Plr_LoadClientPlayerData by the host's own client (World::hostClient: none, true):
+ /// `plr`'s client sections read (HostClient::loadClientSections), the GUI's summon order set on
+diff --git a/noxcore/include/noxcore/server/world.hpp b/noxcore/include/noxcore/server/world.hpp
+index 1d751da..0e734b4 100644
+--- a/noxcore/include/noxcore/server/world.hpp
++++ b/noxcore/include/noxcore/server/world.hpp
+@@ -2101,6 +2101,9 @@ public:
+     /// load asks no AUTOSAVE, and clears it; the frame the last load ran.
+     bool loadingSavedGame = false;
+     std::uint32_t savedGameLoadedAt = 0;
++    /// (noxcore-arkos) A loaded game's Player.buffs (the host's enchantments when it was saved), given
++    /// back once the load's map is in (solo_save.hpp giveLoadedHostBuffs); empty: none.
++    std::string loadedHostBuffs;
+     /// The host's choice of mode (the game settings' mode bits; setupMode may change it).
+     std::uint32_t chosenMode = GameFlag::Arena;
+     /// The flags on the map.
 diff --git a/noxcore/src/client/solo_saves.cpp b/noxcore/src/client/solo_saves.cpp
 index 7b87dfa..8e1e925 100644
 --- a/noxcore/src/client/solo_saves.cpp
@@ -14,6 +70,257 @@ index 7b87dfa..8e1e925 100644
      return buf;
  #endif
  }
+diff --git a/noxcore/src/server/game_host.cpp b/noxcore/src/server/game_host.cpp
+index 22a37c8..b848203 100644
+--- a/noxcore/src/server/game_host.cpp
++++ b/noxcore/src/server/game_host.cpp
+@@ -2934,6 +2934,16 @@ void GameHost::soloHostIn(std::uint32_t extent)
+     loadSentPlayerData(f, *host, saveServerSent(bytes));
+     if (ServerObject* h = server_.world().byExtent(extent)) {
+         loadHostClientSections(server_.world(), *h, options_.hostPlayerFile);
++        if (!options_.startFromSave.empty()) {
++            // (noxcore-arkos) A game started from a save (the character screen's Load): the host's
++            // enchantments as it was saved (Player.buffs beside the save's Player.plr), after the load's reset.
++            std::ifstream in(options_.hostPlayerFile.parent_path() / "Player.buffs");
++            const std::string text{std::istreambuf_iterator<char>(in), {}};
++            if (!text.empty()) {
++                Fight g = server_.fight();
++                giveLoadedHostBuffs(g, text);
++            }
++        }
+     }
+ }
+ 
+diff --git a/noxcore/src/server/object_save.cpp b/noxcore/src/server/object_save.cpp
+index 574b539..9d78736 100644
+--- a/noxcore/src/server/object_save.cpp
++++ b/noxcore/src/server/object_save.cpp
+@@ -532,6 +532,13 @@ xf::Data Saver::data(const ServerObject& o, const TypeFacts& f, const map::Objec
+ }
+ 
+ xf::Buffs Saver::buffs(const ServerObject& o)
++{
++    return enchantmentsOf(world_, o);
++}
++
++} // namespace
++
++xf::Buffs enchantmentsOf(World& world, const ServerObject& o)
+ {
+     // XFer_ReadMonsterBuffs (write): version 2, its enchantments in the write
+     // order (kEnchantOrder): name, power, frames left, the Shield's strength (its spell's value; 100 without).
+@@ -547,7 +554,7 @@ xf::Buffs Saver::buffs(const ServerObject& o)
+         buff.timer = o.buffTime[static_cast<std::size_t>(e)];
+         if (e == Enchant::Shield) {
+             buff.shieldHealth = 100;
+-            for (const DurationSpell& s : world_.durationSpells()) {
++            for (const DurationSpell& s : world.durationSpells()) {
+                 if (!s.cancelled && s.spell == 0x33 && s.target != 0 && s.target == o.extent) {
+                     buff.shieldHealth = static_cast<std::uint32_t>(s.value);
+                     break;
+@@ -559,6 +566,8 @@ xf::Buffs Saver::buffs(const ServerObject& o)
+     return b;
+ }
+ 
++namespace {
++
+ xf::ActionData Saver::actionData(const ServerObject& o, const xf::ActionData* rec)
+ {
+     // XFer_ActionData (write): version 4, present (a host's), its AI's state.
+@@ -1096,6 +1105,43 @@ std::vector<std::uint8_t> objectRecord(World& world, const things::ThingDb& thin
+     return Saver(world, things, modifiers, frame).record(o);
+ }
+ 
++namespace {
++/// Each enchantment put back by casting its spell on it at the saved power, then its time left.
++void putBack(Spells& spells, World& world, ServerObject& o, const xf::Buffs& buffs, bool spellless = false)
++{
++    for (const auto& b : buffs.buffs) {
++        const auto name = std::ranges::find(kEnchantNames, b.enchantment);
++        if (name == std::end(kEnchantNames)) {
++            break; // (enchantByName: -1, the xfer fails)
++        }
++        const int ench = static_cast<int>(name - std::begin(kEnchantNames));
++        if (const std::uint32_t spell = enchantmentSpell(ench); spell != 0) {
++            spells.cast(spell, o, &o, o.x, o.y, b.power);
++        } else if (spellless && ench != Enchant::Crown) {
++            enchant(world, o, ench, static_cast<int>(b.timer), b.power); // (noxcore-arkos)
++        }
++        o.buffTime[static_cast<std::size_t>(ench)] = static_cast<std::uint16_t>(b.timer); // (BuffsDur)
++        if (ench == Enchant::Shield && 1 < buffs.version) {
++            for (DurationSpell& s : world.durationSpells()) {
++                if (!s.cancelled && s.spell == 0x33 && s.target != 0 && s.target == o.extent) {
++                    s.value = static_cast<int>(b.shieldHealth);
++                    break;
++                }
++            }
++        }
++    }
++}
++} // namespace
++
++void putEnchantmentsBack(Fight& fight, ServerObject& o, const xf::Buffs& buffs, bool spellless)
++{
++    if (!fight.things) {
++        return;
++    }
++    Spells spells{fight.world, *fight.things, fight.modifiers, fight.rng, fight.frame};
++    putBack(spells, fight.world, o, buffs, spellless);
++}
++
+ void readLoadedEnchantments(Fight& fight)
+ {
+     World& world = fight.world;
+@@ -1129,26 +1175,7 @@ void readLoadedEnchantments(Fight& fight)
+         } catch (const std::exception&) {
+             continue;
+         }
+-        // Each enchantment put back by casting its spell on it at the saved power, then its time left.
+-        for (const auto& b : buffs.buffs) {
+-            const auto name = std::ranges::find(kEnchantNames, b.enchantment);
+-            if (name == std::end(kEnchantNames)) {
+-                break; // (enchantByName: -1, the xfer fails)
+-            }
+-            const int ench = static_cast<int>(name - std::begin(kEnchantNames));
+-            if (const std::uint32_t spell = enchantmentSpell(ench); spell != 0) {
+-                spells.cast(spell, *o, o, o->x, o->y, b.power);
+-            }
+-            o->buffTime[static_cast<std::size_t>(ench)] = static_cast<std::uint16_t>(b.timer); // (BuffsDur)
+-            if (ench == Enchant::Shield && 1 < buffs.version) {
+-                for (DurationSpell& s : world.durationSpells()) {
+-                    if (!s.cancelled && s.spell == 0x33 && s.target != 0 && s.target == o->extent) {
+-                        s.value = static_cast<int>(b.shieldHealth);
+-                        break;
+-                    }
+-                }
+-            }
+-        }
++        putBack(spells, world, *o, buffs);
+         if (poison != 0) {
+             fight.setPoison(*o, poison);
+         }
+diff --git a/noxcore/src/server/server.cpp b/noxcore/src/server/server.cpp
+index c15eca4..ac62780 100644
+--- a/noxcore/src/server/server.cpp
++++ b/noxcore/src/server/server.cpp
+@@ -277,6 +277,12 @@ void Server::loadMapKeeping(const map::MapFile& map, World* old, std::string_vie
+     if (old && world_.cameByExit) {
+         creaturesFollowExit();
+     }
++    // (noxcore-arkos) A loaded game's host enchantments, as it was saved (Player.buffs), once the map
++    // change's player reset (mapChangePlayer: unitClearBuffs) is done.
++    if (old && !old->loadedHostBuffs.empty()) {
++        Fight f = fight();
++        giveLoadedHostBuffs(f, old->loadedHostBuffs);
++    }
+     // A solo game's map loaded (not a saved game's: with the loads): an AUTOSAVE asked for, 30
+     // frames on.
+     if ((world_.gameFlags & GameFlag::Solo) && !world_.loadingSavedGame) { // (mapLoadRequired)
+diff --git a/noxcore/src/server/solo_save.cpp b/noxcore/src/server/solo_save.cpp
+index 6e79594..863fea5 100644
+--- a/noxcore/src/server/solo_save.cpp
++++ b/noxcore/src/server/solo_save.cpp
+@@ -28,6 +28,7 @@
+ #include <cstring>
+ #include <fstream>
+ #include <optional>
++#include <sstream>
+ #include <string>
+ #include <system_error>
+ #include <vector>
+@@ -335,6 +336,11 @@ bool loadSoloGame(Server& server, const SoloSaveOptions& options, std::string_vi
+         if (!loadPlayerData(fight, *host, bytes)) {
+             return false;
+         }
++        {
++            // (noxcore-arkos) The enchantments it was saved with, given back once the map is in.
++            std::ifstream in(options.gameDir / "Save" / "WORKING" / "Player.buffs");
++            world.loadedHostBuffs.assign(std::istreambuf_iterator<char>(in), {});
++        }
+         // The map it was saved on (Player->SaveNameBuf), from WORKING.
+         const auto& saved = host->player->savedMapName;
+         const std::string map(saved.data(), strnlen(saved.data(), saved.size()));
+@@ -357,6 +363,34 @@ bool loadSoloGame(Server& server, const SoloSaveOptions& options, std::string_vi
+     return loaded;
+ }
+ 
++void giveLoadedHostBuffs(Fight& fight, std::string_view text)
++{
++    ServerObject* host = hostPlayer(fight.world);
++    if (!host) {
++        return;
++    }
++    map::xfer::Buffs buffs;
++    unsigned poison = 0;
++    int poisonTimer = 0;
++    std::istringstream lines{std::string(text)};
++    for (std::string line; std::getline(lines, line);) {
++        std::istringstream in(line);
++        map::xfer::Buffs::Buff b;
++        unsigned power = 0;
++        if (line.starts_with("POISON ")) {
++            in >> b.enchantment >> poison >> poisonTimer;
++        } else if (in >> b.enchantment >> power >> b.timer >> b.shieldHealth) {
++            b.power = static_cast<std::uint8_t>(std::min(power, 255u));
++            buffs.buffs.push_back(std::move(b));
++        }
++    }
++    putEnchantmentsBack(fight, *host, buffs, true);
++    if (poison != 0) {
++        fight.setPoison(*host, static_cast<int>(std::min(poison, 255u))); // (and its "poisoned" status)
++        host->poisonTimer = static_cast<std::int16_t>(poisonTimer);
++    }
++}
++
+ std::optional<fs::path> savedMapCopy(const fs::path& gameDir, std::string_view exitMap)
+ {
+     std::string file(exitMap.substr(0, exitMap.find('\0')));
+@@ -520,6 +554,23 @@ bool saveSoloGameAs(Server& server, const SoloSaveOptions& options, std::string_
+     if (!player::character_store::writeEnciphered(plr, bytes)) {
+         return saveFailed(name, pathUtf8(plr) + " couldn't be written");
+     }
++    {
++        // (noxcore-arkos) The host's enchantments beside it (Player.buffs: a line each, name power
++        // frames-left shield-strength); none: no file. A load gives them back (giveLoadedHostBuffs).
++        const map::xfer::Buffs buffs = enchantmentsOf(world, *host);
++        std::error_code ec;
++        if (buffs.buffs.empty() && host->poison == 0) {
++            fs::remove(working / "Player.buffs", ec);
++        } else {
++            std::ofstream out(working / "Player.buffs", std::ios::trunc);
++            for (const auto& b : buffs.buffs) {
++                out << b.enchantment << ' ' << static_cast<unsigned>(b.power) << ' ' << b.timer << ' ' << b.shieldHealth << '\n';
++            }
++            if (host->poison != 0) {
++                out << "POISON " << static_cast<unsigned>(host->poison) << ' ' << host->poisonTimer << '\n'; // its level, frames to the next hurt
++            }
++        }
++    }
+     // The host's own client's sections appended (the client's: its File Info's stage set just
+     // before, the held File Info's bit 8 cleared, its save window's flag never being set).
+     std::optional<bool> client;
+@@ -628,12 +679,15 @@ bool copy(const fs::path& gameDir, std::string_view from, std::string_view to)
+     {
+         // (noxcpp) The character's mod places beside it (client/mod_bars.hpp: a campaign mod's
+         // own) go with it, or none when it has none; neither ever fails the copy.
+-        const fs::path placesFrom = src / "Player.modbars";
+-        const fs::path placesTo = dst / "Player.modbars";
+-        if (fs::is_regular_file(placesFrom, ec)) {
+-            fs::copy_file(placesFrom, placesTo, fs::copy_options::overwrite_existing, ec);
+-        } else {
+-            fs::remove(placesTo, ec);
++        // (noxcore-arkos) And the map's open or shut as the client saved it (Player.minimap).
++        for (const char* side : {"Player.modbars", "Player.minimap", "Player.buffs"}) {
++            const fs::path placesFrom = src / side;
++            const fs::path placesTo = dst / side;
++            if (fs::is_regular_file(placesFrom, ec)) {
++                fs::copy_file(placesFrom, placesTo, fs::copy_options::overwrite_existing, ec);
++            } else {
++                fs::remove(placesTo, ec);
++            }
+         }
+     }
+     if (!fs::is_directory(src, ec)) {
 diff --git a/noxsdl/CMakeLists.txt b/noxsdl/CMakeLists.txt
 index 77ad50d..9eb59b0 100644
 --- a/noxsdl/CMakeLists.txt
@@ -487,10 +794,10 @@ index 6a41727..b9e9bcf 100644
      std::filesystem::path capturePath_;
      std::mutex captureMutex_;
 diff --git a/noxsdl/src/cinematics.cpp b/noxsdl/src/cinematics.cpp
-index 08791b3..4250cde 100644
+index 08791b3..c733a4b 100644
 --- a/noxsdl/src/cinematics.cpp
 +++ b/noxsdl/src/cinematics.cpp
-@@ -16,6 +16,7 @@
+@@ -16,9 +16,11 @@
  #include "noxcore/util/bytes.hpp"
  
  #include <algorithm>
@@ -498,7 +805,11 @@ index 08791b3..4250cde 100644
  #include <cmath>
  #include <cstdio>
  #include <exception>
-@@ -152,7 +153,7 @@ public:
++#include <fstream>
+ 
+ namespace noxsdl {
+ 
+@@ -152,7 +154,7 @@ public:
      void music(int track, int volume) override
      {
          if (c_.audio_) {
@@ -507,7 +818,7 @@ index 08791b3..4250cde 100644
          }
      }
      void playVoice(std::string_view file, int volume) override
-@@ -1446,6 +1447,21 @@ void Cinematics::openLoadMenu()
+@@ -1446,6 +1448,21 @@ void Cinematics::openLoadMenu()
          // (noxcpp: a mod's campaign named between the heading and the lists: campaign_line.hpp.)
          nox::gui::WindowDef def = nox::gui::loadWindowFile(gameDir_ / "window" / "selchar.wnd");
          addCampaignLine(def, campaignTitle_, 108, 92, 400, 14);
@@ -529,7 +840,7 @@ index 08791b3..4250cde 100644
          loadMenu_ = gui_.load(def, [this](gui::Window&, int message, gui::Window& from) {
              if (message == gui::PadScrolled) {
                  // (noxcpp) The game controller scrolled the lists' line into view: the three together.
-@@ -1456,6 +1472,10 @@ void Cinematics::openLoadMenu()
+@@ -1456,6 +1473,10 @@ void Cinematics::openLoadMenu()
                  }
                  return true;
              }
@@ -540,11 +851,50 @@ index 08791b3..4250cde 100644
              return message == gui::Clicked && onLoadMenu(from);
          });
          if (!loadMenu_) {
+@@ -1850,7 +1871,12 @@ bool Cinematics::saveClientSections(const std::filesystem::path& plr, const nox:
+             music.stack.push_back({e.extra, e.position, e.track, e.volume});
+         }
+     }
+-    return nox::client::solo_saves::appendClientSections(plr, gui, written, music);
++    const bool appended = nox::client::solo_saves::appendClientSections(plr, gui, written, music);
++    if (appended && hooks_.mapShown) {
++        // (noxcore-arkos) The map open or not, beside Player.plr (the save's copy takes it along).
++        std::ofstream(plr.parent_path() / "Player.minimap", std::ios::trunc) << (hooks_.mapShown() ? 1 : 0) << "\n";
++    }
++    return appended;
+ }
+ 
+ bool Cinematics::loadClientSections(const std::filesystem::path& plr, nox::server::HostClient::ClientLoad& out)
+@@ -1905,6 +1931,13 @@ bool Cinematics::loadClientSections(const std::filesystem::path& plr, nox::serve
+     } catch (const std::exception&) {
+         return false;
+     }
++    // (noxcore-arkos) The map as it was saved (a save made before this has no Player.minimap: left as it is).
++    if (std::ifstream in(plr.parent_path() / "Player.minimap"); in && hooks_.showMap) {
++        int shown = 0;
++        if (in >> shown) {
++            hooks_.showMap(shown != 0);
++        }
++    }
+     return true;
+ }
+ 
 diff --git a/noxsdl/src/cinematics.hpp b/noxsdl/src/cinematics.hpp
-index 4971fca..57f9368 100644
+index 4971fca..7ec0361 100644
 --- a/noxsdl/src/cinematics.hpp
 +++ b/noxsdl/src/cinematics.hpp
-@@ -200,6 +200,8 @@ public:
+@@ -159,6 +159,10 @@ public:
+         std::function<void(std::uint8_t)> setStage;
+         /// The console's lines cleared.
+         std::function<void()> clearConsole;
++        /// (noxcore-arkos) The map (TAB) shown, and shown or hidden: a saved game keeps it beside its
++        /// Player.plr (Player.minimap), so a load puts it back as it was saved.
++        std::function<bool()> mapShown;
++        std::function<void(bool)> showMap;
+ 
+         // The quest's screens.
+         /// client_resetScreenParticles and bookHideMB(1).
+@@ -200,6 +204,8 @@ public:
      bool briefingShown() const { return briefed_; }
      /// A briefing or the load menu is up (it takes the input).
      bool screenUp() const;
@@ -1631,10 +1981,23 @@ index 18e048c..e2f972e 100644
          return; // (a play-test in the editor's Map panel, the mouse the editor's: its pointer the system's)
      }
 diff --git a/noxsdl/src/game_session.cpp b/noxsdl/src/game_session.cpp
-index 3d5a581..5db4352 100644
+index 3d5a581..26b0333 100644
 --- a/noxsdl/src/game_session.cpp
 +++ b/noxsdl/src/game_session.cpp
-@@ -763,6 +763,12 @@ void setUpLiveSession(App& app, const std::string& host)
+@@ -589,6 +589,12 @@ void startCinematics(App& app)
+         }
+         app.centred.clear(); // (the solo load's Gui_ClearCenteredMessages)
+     };
++    hooks.mapShown = [&app] { return app.minimap && app.minimap->shown(); }; // (noxcore-arkos)
++    hooks.showMap = [&app](bool shown) {
++        if (app.minimap && app.minimap->shown() != shown) {
++            app.minimap->toggle(); // (no sound: the game coming back as it was saved)
++        }
++    };
+     hooks.quitGame = [&app] {
+         if (app.live) {
+             app.live->quit();
+@@ -763,6 +769,12 @@ void setUpLiveSession(App& app, const std::string& host)
                                                  app.font.get());
      app.inventory->setSound([&app](std::uint32_t id) { uiSound(app, id); });
      app.inventory->setClearSecondary([&app] { app.live->client().setSecondaryWeapon(0); });

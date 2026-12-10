@@ -589,6 +589,12 @@ void startCinematics(App& app)
         }
         app.centred.clear(); // (the solo load's Gui_ClearCenteredMessages)
     };
+    hooks.mapShown = [&app] { return app.minimap && app.minimap->shown(); }; // (noxcore-arkos)
+    hooks.showMap = [&app](bool shown) {
+        if (app.minimap && app.minimap->shown() != shown) {
+            app.minimap->toggle(); // (no sound: the game coming back as it was saved)
+        }
+    };
     hooks.quitGame = [&app] {
         if (app.live) {
             app.live->quit();

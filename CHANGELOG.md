@@ -2,6 +2,15 @@
 
 What changed in each release of Nox for the RG353V (a PortMaster handheld fork of NoX Core). The newest is at the top.
 
+## v1.0.6 (2026-12-10)
+- **Saved games keep the map, the character's enchantments and poison.** A solo save writes, beside its
+  `Player.plr`, whether the map was open (`Player.minimap`) and the host's enchantments and poison
+  (`Player.buffs`: each one's name, power, time left and the Force Field's strength, as the game saves a
+  monster's); the save's folder copy takes them along. Loading puts the map back, casts each enchantment back once
+  the map change's player reset is done (Treading Lightly, burning and the other spell-less ones set directly),
+  and gives the poison back at its level. In-game loads and the character screen's Load both do it; older saves
+  have no such files and load as before. The changes patch has these on top (`changes-vs-noxcore-ce4ca0e.patch`).
+
 ## v1.0.5 (2026-12-10)
 - **NoX Core of 2026-12-09** (`ce4ca0e`) merged in: 8 upstream changes since `46b8d1b`, among them attack once per
   press as in the original game (holding R2 swings once; staffs that keep casting still do), smoother movement and

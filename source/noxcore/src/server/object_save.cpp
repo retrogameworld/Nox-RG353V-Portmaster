@@ -533,6 +533,13 @@ xf::Data Saver::data(const ServerObject& o, const TypeFacts& f, const map::Objec
 
 xf::Buffs Saver::buffs(const ServerObject& o)
 {
+    return enchantmentsOf(world_, o);
+}
+
+} // namespace
+
+xf::Buffs enchantmentsOf(World& world, const ServerObject& o)
+{
     // XFer_ReadMonsterBuffs (write): version 2, its enchantments in the write
     // order (kEnchantOrder): name, power, frames left, the Shield's strength (its spell's value; 100 without).
     xf::Buffs b;
@@ -547,7 +554,7 @@ xf::Buffs Saver::buffs(const ServerObject& o)
         buff.timer = o.buffTime[static_cast<std::size_t>(e)];
         if (e == Enchant::Shield) {
             buff.shieldHealth = 100;
-            for (const DurationSpell& s : world_.durationSpells()) {
+            for (const DurationSpell& s : world.durationSpells()) {
                 if (!s.cancelled && s.spell == 0x33 && s.target != 0 && s.target == o.extent) {
                     buff.shieldHealth = static_cast<std::uint32_t>(s.value);
                     break;
@@ -558,6 +565,8 @@ xf::Buffs Saver::buffs(const ServerObject& o)
     }
     return b;
 }
+
+namespace {
 
 xf::ActionData Saver::actionData(const ServerObject& o, const xf::ActionData* rec)
 {
@@ -1096,6 +1105,43 @@ std::vector<std::uint8_t> objectRecord(World& world, const things::ThingDb& thin
     return Saver(world, things, modifiers, frame).record(o);
 }
 
+namespace {
+/// Each enchantment put back by casting its spell on it at the saved power, then its time left.
+void putBack(Spells& spells, World& world, ServerObject& o, const xf::Buffs& buffs, bool spellless = false)
+{
+    for (const auto& b : buffs.buffs) {
+        const auto name = std::ranges::find(kEnchantNames, b.enchantment);
+        if (name == std::end(kEnchantNames)) {
+            break; // (enchantByName: -1, the xfer fails)
+        }
+        const int ench = static_cast<int>(name - std::begin(kEnchantNames));
+        if (const std::uint32_t spell = enchantmentSpell(ench); spell != 0) {
+            spells.cast(spell, o, &o, o.x, o.y, b.power);
+        } else if (spellless && ench != Enchant::Crown) {
+            enchant(world, o, ench, static_cast<int>(b.timer), b.power); // (noxcore-arkos)
+        }
+        o.buffTime[static_cast<std::size_t>(ench)] = static_cast<std::uint16_t>(b.timer); // (BuffsDur)
+        if (ench == Enchant::Shield && 1 < buffs.version) {
+            for (DurationSpell& s : world.durationSpells()) {
+                if (!s.cancelled && s.spell == 0x33 && s.target != 0 && s.target == o.extent) {
+                    s.value = static_cast<int>(b.shieldHealth);
+                    break;
+                }
+            }
+        }
+    }
+}
+} // namespace
+
+void putEnchantmentsBack(Fight& fight, ServerObject& o, const xf::Buffs& buffs, bool spellless)
+{
+    if (!fight.things) {
+        return;
+    }
+    Spells spells{fight.world, *fight.things, fight.modifiers, fight.rng, fight.frame};
+    putBack(spells, fight.world, o, buffs, spellless);
+}
+
 void readLoadedEnchantments(Fight& fight)
 {
     World& world = fight.world;
@@ -1129,26 +1175,7 @@ void readLoadedEnchantments(Fight& fight)
         } catch (const std::exception&) {
             continue;
         }
-        // Each enchantment put back by casting its spell on it at the saved power, then its time left.
-        for (const auto& b : buffs.buffs) {
-            const auto name = std::ranges::find(kEnchantNames, b.enchantment);
-            if (name == std::end(kEnchantNames)) {
-                break; // (enchantByName: -1, the xfer fails)
-            }
-            const int ench = static_cast<int>(name - std::begin(kEnchantNames));
-            if (const std::uint32_t spell = enchantmentSpell(ench); spell != 0) {
-                spells.cast(spell, *o, o, o->x, o->y, b.power);
-            }
-            o->buffTime[static_cast<std::size_t>(ench)] = static_cast<std::uint16_t>(b.timer); // (BuffsDur)
-            if (ench == Enchant::Shield && 1 < buffs.version) {
-                for (DurationSpell& s : world.durationSpells()) {
-                    if (!s.cancelled && s.spell == 0x33 && s.target != 0 && s.target == o->extent) {
-                        s.value = static_cast<int>(b.shieldHealth);
-                        break;
-                    }
-                }
-            }
-        }
+        putBack(spells, world, *o, buffs);
         if (poison != 0) {
             fight.setPoison(*o, poison);
         }

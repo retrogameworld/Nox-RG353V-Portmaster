@@ -159,6 +159,10 @@ public:
         std::function<void(std::uint8_t)> setStage;
         /// The console's lines cleared.
         std::function<void()> clearConsole;
+        /// (noxcore-arkos) The map (TAB) shown, and shown or hidden: a saved game keeps it beside its
+        /// Player.plr (Player.minimap), so a load puts it back as it was saved.
+        std::function<bool()> mapShown;
+        std::function<void(bool)> showMap;
 
         // The quest's screens.
         /// client_resetScreenParticles and bookHideMB(1).
